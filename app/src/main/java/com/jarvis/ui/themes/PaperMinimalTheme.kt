@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -416,7 +417,7 @@ internal object PaperMinimalTheme : JarvisThemeModule {
         PaperRoot(Modifier.padding(state.contentPadding)) {
             Column(Modifier.fillMaxSize()) {
                 Column(Modifier.jarvisScreenPadding()) {
-                    PageTitle("对话", "在消息下方编辑、撤销或创建分支")
+                    PageTitle("对话", "消息气泡右下角可编辑、撤销或创建分支")
                     JarvisIconRow(Modifier.fillMaxWidth()) {
                         JarvisIconAction(Icons.Default.Add, "新建对话", cb.onNewConversation)
                         JarvisIconAction(Icons.Default.CallSplit, "创建分支", { cb.onBranch(null) })
@@ -447,6 +448,11 @@ internal object PaperMinimalTheme : JarvisThemeModule {
         }
     }
 
+    /**
+     * 消息行：消息装进气泡（助手 surfaceContainerLow / 用户 surfaceContainerHigh 区分），
+     * 编辑 / 撤销 / 分支三个动作排在气泡右下角，不再单独占一整行。
+     * 哪条消息显示哪几个动作保持原判定一字不改（仍是 isLatest + canEditLatest / canUndoLatest）。
+     */
     @Composable
     private fun MessageRow(
         message: ChatMessage,
@@ -455,30 +461,81 @@ internal object PaperMinimalTheme : JarvisThemeModule {
         cb: ChatUiContext.ChatCallbacks
     ) {
         val pal = pal()
+        val isUser = message.role == ChatMessageRole.USER
         Row(Modifier.fillMaxWidth().padding(vertical = JarvisSpacing.space3).jarvisScreenPadding()) {
             Box(
                 Modifier.width(AccentStrip).heightIn(min = JarvisSize.minTouch)
-                    .then(if (message.role == ChatMessageRole.USER) Modifier.background(pal.primary) else Modifier)
+                    .then(if (isUser) Modifier.background(pal.primary) else Modifier)
             )
             Spacer(Modifier.width(JarvisSpacing.space4))
             Column(Modifier.weight(1f)) {
-                Meta(if (message.role == ChatMessageRole.USER) "你" else "Jarvis")
-                Spacer(Modifier.height(JarvisSpacing.space2))
-                Text(message.content, color = pal.onSurface, style = JarvisType.bodyBase)
-                if (isLatest) {
-                    JarvisIconRow {
-                        if (state.canEditLatest) {
-                            JarvisIconAction(Icons.Default.Edit, "编辑最新消息", cb.onEditLatest)
-                        }
-                        if (state.canUndoLatest) {
-                            JarvisIconAction(Icons.Default.Undo, "撤销最新消息", cb.onUndoLatest)
-                        }
-                        JarvisIconAction(Icons.Default.CallSplit, "从这条消息创建分支", { cb.onBranch(message.id) })
-                    }
-                }
+                Meta(if (isUser) "你" else "Jarvis")
+                Bubble(message, isLatest, isUser, state, cb)
             }
         }
         JarvisDivider()
+    }
+
+    /** 气泡内图标的视觉边长：触达仍是 [JarvisSize.minTouch]（44dp 硬下限），只把看得见的那一圈收小。 */
+    private val BubbleActionIcon = 24.dp
+
+    /**
+     * 消息气泡：正文 + 右下角操作条。
+     *
+     * 纵向内边距 4 / 0：上方那 4dp 顶替原来 Meta 与正文之间的 Spacer，底部 4dp 留白由操作条自身的
+     * 视觉内缩（44dp 触达里只画 24dp 图标）承担，所以「正文 + 操作条」的总高与旧的「Spacer + 独立动作行」持平，
+     * 没有再因为塞图标而撑高。横向 16 / 4：左侧与正文对齐，右侧留 4dp 给图标自带的 10dp 视觉内缩。
+     */
+    @Composable
+    private fun Bubble(
+        message: ChatMessage,
+        isLatest: Boolean,
+        isUser: Boolean,
+        state: ChatUiContext.ChatState,
+        cb: ChatUiContext.ChatCallbacks
+    ) {
+        val pal = pal()
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(JarvisShapes.md)
+                .background(if (isUser) pal.surfaceContainerHigh else pal.surfaceContainerLow)
+                .padding(
+                    start = JarvisSpacing.space5,
+                    end = JarvisSpacing.space2,
+                    top = JarvisSpacing.space2,
+                    bottom = if (isLatest) 0.dp else JarvisSpacing.space2
+                )
+        ) {
+            Text(message.content, color = pal.onSurface, style = JarvisType.bodyBase)
+            if (isLatest) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space2, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (state.canEditLatest) {
+                        BubbleAction(Icons.Default.Edit, "编辑最新消息", pal.onSurfaceVariant, cb.onEditLatest)
+                    }
+                    if (state.canUndoLatest) {
+                        BubbleAction(Icons.Default.Undo, "撤销最新消息", pal.error, cb.onUndoLatest)
+                    }
+                    BubbleAction(Icons.Default.CallSplit, "从这条消息创建分支", pal.onSurfaceVariant) { cb.onBranch(message.id) }
+                }
+            }
+        }
+    }
+
+    /** 气泡内动作：44dp 触达方框里只画 24dp 图标，间距靠 Row 的 4dp；无文字，语义全交给 contentDescription。 */
+    @Composable
+    private fun BubbleAction(icon: ImageVector, contentDescription: String, tint: Color, onClick: () -> Unit) {
+        Box(
+            Modifier.size(JarvisSize.minTouch)
+                .clip(JarvisShapes.pill)
+                .clickable(role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(BubbleActionIcon))
+        }
     }
 
     /** 发送键：直径 JarvisSize.sendButton（44dp）圆形主色块，禁用态落到 surfaceContainerHigh。 */

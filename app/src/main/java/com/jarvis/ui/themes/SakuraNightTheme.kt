@@ -939,21 +939,58 @@ private fun SakuraMessageCard(
         }
         JarvisCardHeaderGap()
         Text(message.content, style = JarvisType.bodyBase, color = scheme.onSurface)
-        JarvisIconRow(Modifier.fillMaxWidth().heightIn(min = JarvisSize.denseRowHeight)) {
-            JarvisIconAction(Icons.Default.CallSplit, "从这条消息创建分支",
+        Spacer(Modifier.height(JarvisSpacing.space2))
+        Row(
+            Modifier.fillMaxWidth().height(SakuraMessageActionIcon),
+            horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space2, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SakuraMessageAction(Icons.Default.CallSplit, "从这条消息创建分支",
                 onClick = { cb.onBranch(message.id) }, enabled = !state.sending)
             if (isUser && message.id == lastUserId) {
-                JarvisIconAction(
+                SakuraMessageAction(
                     icon = if (state.editingLatest) Icons.Default.Close else Icons.Default.Edit,
                     contentDescription = if (state.editingLatest) "取消编辑" else "编辑这条消息",
                     onClick = { if (state.editingLatest) cb.onCancelEdit() else cb.onEditLatest() },
                     enabled = !state.sending && (state.editingLatest || state.canEditLatest))
             }
             if (message.id == state.messages.lastOrNull()?.id) {
-                JarvisIconAction(Icons.Default.Undo, "撤销上一条",
+                SakuraMessageAction(Icons.Default.Undo, "撤销上一条",
                     onClick = cb.onUndoLatest, enabled = state.canUndoLatest)
             }
         }
+    }
+}
+
+/** 消息动作的图标视觉边长 24dp；触达仍是 [JarvisSize.minTouch]，靠 [requiredSize] 溢出 24dp 行带，不撑高气泡。 */
+private val SakuraMessageActionIcon = 24.dp
+
+/**
+ * 气泡右下角的消息动作：24dp 图标 + 44dp 触达，无底无描边，色取 onSurfaceVariant 压低视觉权重。
+ * 44dp 触达方框用 requiredSize 突破行高约束，因此图标带只占 24dp，气泡不会被撑成原来单开一行的高度。
+ */
+@Composable
+private fun SakuraMessageAction(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true
+) {
+    require(contentDescription.isNotBlank()) { "图标动作必须带 contentDescription，否则无障碍丢失语义" }
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .requiredSize(JarvisSize.minTouch)
+            .clip(JarvisShapes.pill)
+            .clickable(role = Role.Button, enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) scheme.onSurfaceVariant else scheme.onSurface.copy(alpha = 0.38f),
+            modifier = Modifier.size(SakuraMessageActionIcon)
+        )
     }
 }
 

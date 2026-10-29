@@ -809,27 +809,34 @@ private fun DeepBubble(message: ChatMessage, state: ChatUiContext.ChatState, cb:
             text = if (isUser) "你" else "Jarvis", style = MaterialTheme.typography.labelSmall, color = scheme.primary,
             modifier = Modifier.padding(start = JarvisSpacing.space2, bottom = JarvisSpacing.space2))
         Box(Modifier.fillMaxWidth(0.82f), contentAlignment = Alignment.TopStart) {
+            // 气泡自己承担内边距：文字区留白，动作行贴着右下角逐行排布，不再单开一整行。
             Column(
                 Modifier.clip(if (isUser) JarvisShapes.md else JarvisShapes.lg)
                     .background(if (isUser) scheme.primaryContainer else scheme.surfaceContainer)
-                    .padding(horizontal = JarvisSpacing.space5, vertical = JarvisSpacing.space3)) {
+            ) {
                 Text(message.content, style = MaterialTheme.typography.bodyMedium,
-                    color = if (isUser) scheme.onPrimaryContainer else scheme.onSurface)
-            }
-        }
-        JarvisIconRow {
-            JarvisIconAction(Icons.Default.CallSplit, "从这条消息创建分支",
-                enabled = !state.sending, onClick = { cb.onBranch(message.id) })
-            if (isUser && message.id == lastUserId) {
-                val editable = !state.sending && (state.editingLatest || state.canEditLatest)
-                if (state.editingLatest) {
-                    JarvisIconAction(Icons.Default.Close, "取消编辑", enabled = editable, onClick = { cb.onCancelEdit() })
-                } else {
-                    JarvisIconAction(Icons.Default.Edit, "编辑上一条消息", enabled = editable, onClick = { cb.onEditLatest() })
+                    color = if (isUser) scheme.onPrimaryContainer else scheme.onSurface,
+                    modifier = Modifier.padding(
+                        start = JarvisSpacing.space5, end = JarvisSpacing.space5, top = JarvisSpacing.space3))
+                JarvisIconRow(
+                    modifier = Modifier.align(Alignment.End)
+                        .padding(end = JarvisSpacing.space2, bottom = JarvisSpacing.space2),
+                    horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space2)
+                ) {
+                    JarvisIconAction(Icons.Default.CallSplit, "从这条消息创建分支",
+                        enabled = !state.sending, onClick = { cb.onBranch(message.id) })
+                    if (isUser && message.id == lastUserId) {
+                        val editable = !state.sending && (state.editingLatest || state.canEditLatest)
+                        if (state.editingLatest) {
+                            JarvisIconAction(Icons.Default.Close, "取消编辑", enabled = editable, onClick = { cb.onCancelEdit() })
+                        } else {
+                            JarvisIconAction(Icons.Default.Edit, "编辑上一条消息", enabled = editable, onClick = { cb.onEditLatest() })
+                        }
+                    }
+                    if (message.id == state.messages.lastOrNull()?.id) {
+                        JarvisIconAction(Icons.Default.Undo, "撤销最后一条", enabled = state.canUndoLatest, onClick = cb.onUndoLatest)
+                    }
                 }
-            }
-            if (message.id == state.messages.lastOrNull()?.id) {
-                JarvisIconAction(Icons.Default.Undo, "撤销最后一条", enabled = state.canUndoLatest, onClick = cb.onUndoLatest)
             }
         }
     }

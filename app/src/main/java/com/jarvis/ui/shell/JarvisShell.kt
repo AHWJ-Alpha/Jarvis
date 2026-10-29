@@ -33,19 +33,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -179,15 +186,19 @@ internal fun JarvisShell(
                     }
                     if (!landscape) ShellDrawer(chrome, drawerContent, pageBackground)
                 } else {
-                    // 底栏主题没有顶栏；横屏也不给左栏，否则和主题底栏叠成两套导航。
-                    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        ShellContent(landscape, chrome, drawerContent, screen, showRail = false)
-                        // 状态栏下方内容淡出（BOTTOM_BAR 主题没有顶栏，这里就是栏沿收口）。
-                        Box(Modifier.align(Alignment.TopCenter)) { ShellTopFade(pageBackground) }
-                        // 底栏由主题自己画，栏沿上方铺向上渐隐，再接住栏高。
-                        Column(Modifier.align(Alignment.BottomCenter)) {
-                            ShellBottomFade(pageBackground)
-                            if (themeDrawsBottomBar) Spacer(Modifier.height(chrome.bottomBarHeight))
+                    // 底栏主题没有顶栏，也没有 hamburger：二级界面（会话列表/导航）只能靠
+                    // 对话界面左侧边缘右滑唤出，抽屉由 ModalNavigationDrawer 承载。
+                    // 横屏仍然不给左栏（showRail=false），否则和主题底栏叠成两套导航。
+                    ShellSwipeDrawer(chrome, drawerContent, pageBackground) {
+                        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                            ShellContent(landscape, chrome, drawerContent, screen, showRail = false)
+                            // 状态栏下方内容淡出（BOTTOM_BAR 主题没有顶栏，这里就是栏沿收口）。
+                            Box(Modifier.align(Alignment.TopCenter)) { ShellTopFade(pageBackground) }
+                            // 底栏由主题自己画，栏沿上方铺向上渐隐，再接住栏高。
+                            Column(Modifier.align(Alignment.BottomCenter)) {
+                                ShellBottomFade(pageBackground)
+                                if (themeDrawsBottomBar) Spacer(Modifier.height(chrome.bottomBarHeight))
+                            }
                         }
                     }
                 }
@@ -352,7 +363,27 @@ private fun ShellTopBar(chrome: ShellChrome, landscape: Boolean, avatarRes: Int)
     )
 }
 
-/** 竖屏抽屉：遮罩点击与返回键都能关，动效沿用 [JarvisMotion]；抽屉面板上下两端同样用 [JarvisScrim] 收口。 */
+/**
+ * 抽屉面板本体：宽度上限 320dp（与旧抽屉同宽）、占满高度，顶/底两端各铺一条
+ * [JarvisScrim] 渐变收口，列表滚到面板边缘时不出现硬切线。
+ *
+ * 面板不自带 elevation/方影：方影会和渐变末端的硬边叠成一道双线。
+ * [panelColor] 传透明时面板不铺底色，由 drawerContent 自己的底色铺满（DRAWER 主题沿用旧观感）。
+ */
+@Composable
+private fun ShellDrawerPanel(
+    drawerContent: @Composable () -> Unit,
+    pageBackground: Color,
+    panelColor: Color = Color.Transparent
+) {
+    Box(Modifier.widthIn(max = 320.dp).fillMaxHeight().background(panelColor)) {
+        drawerContent()
+        Box(Modifier.align(Alignment.TopCenter)) { ShellTopFade(pageBackground) }
+        Box(Modifier.align(Alignment.BottomCenter)) { ShellBottomFade(pageBackground) }
+    }
+}
+
+/** 竖屏抽屉：遮罩点击与返回键都能关，动效沿用 [JarvisMotion]；面板上下两端同样用 [JarvisScrim] 收口。 */
 @Composable
 private fun ShellDrawer(chrome: ShellChrome, drawerContent: @Composable () -> Unit, pageBackground: Color) {
     BackHandler(enabled = chrome.drawerOpen) { chrome.onDrawerOpenChange(false) }
@@ -362,12 +393,7 @@ private fun ShellDrawer(chrome: ShellChrome, drawerContent: @Composable () -> Un
         exit = fadeOut(tween(JarvisMotion.Fast)) + slideOutHorizontally(targetOffsetX = { -it / 3 }, animationSpec = tween(JarvisMotion.Base))
     ) {
         Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f))) {
-            Box(Modifier.widthIn(max = 320.dp).fillMaxHeight()) {
-                drawerContent()
-                // 抽屉覆盖层自绘面板：顶/底两端各铺一条渐变，列表滚到面板边缘时不出现硬切线。
-                Box(Modifier.align(Alignment.TopCenter)) { ShellTopFade(pageBackground) }
-                Box(Modifier.align(Alignment.BottomCenter)) { ShellBottomFade(pageBackground) }
-            }
+            ShellDrawerPanel(drawerContent, pageBackground)
             Spacer(
                 Modifier.weight(1f).fillMaxHeight().clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -376,4 +402,54 @@ private fun ShellDrawer(chrome: ShellChrome, drawerContent: @Composable () -> Un
             )
         }
     }
+}
+
+/**
+ * 无顶栏主题（[ChromeStyle.BOTTOM_BAR]）的二级界面：**没有 hamburger、没有顶栏**，
+ * 只有左侧边缘右滑唤出，靠 [ModalNavigationDrawer] 自己的手势与遮罩实现。
+ *
+ * 交互口径：
+ * - 唤出：内容区左边缘向右拖（[gesturesEnabled] 打开 M3 的边缘手势），抽屉跟手横移；
+ * - 关闭：面板上向左拖、点面板右侧的遮罩、或按返回键（[BackHandler]）；
+ * - 遮罩是 M3 画在内容之上的 scrim（半透明 [MaterialTheme.colorScheme.scrim]，与旧抽屉同档），
+ *   它同时吃掉指针事件，所以抽屉展开时主题自绘的底栏点不动，不会「一边开抽屉一边切 tab」。
+ *
+ * 状态仍是单向外置：真相在 [ShellChrome.drawerOpen]（MainActivity 的 showNavigation），
+ * 这里只负责把手势结果回写，并在外部改状态时驱动抽屉动效。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShellSwipeDrawer(
+    chrome: ShellChrome,
+    drawerContent: @Composable () -> Unit,
+    pageBackground: Color,
+    content: @Composable () -> Unit
+) {
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    // 回调与开关都随重组更新：collect 的生命周期比 chrome 的每次快照长，闭包不能钉住旧值。
+    val open by rememberUpdatedState(chrome.drawerOpen)
+    val onOpenChange by rememberUpdatedState(chrome.onDrawerOpenChange)
+    LaunchedEffect(open) {
+        if (open) drawerState.open() else drawerState.close()
+    }
+    // 手势落定后回写：右滑关掉抽屉时外部状态必须同步成 false，否则下一次边缘手势就没有
+    // 「false → true」的变化可触发（状态与真实位置脱钩，第二次就唤不出抽屉）。
+    LaunchedEffect(drawerState) {
+        snapshotFlow { drawerState.currentValue }.collect { value ->
+            val isOpen = value == DrawerValue.Open
+            if (isOpen != open) onOpenChange(isOpen)
+        }
+    }
+    BackHandler(enabled = open) { onOpenChange(false) }
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        // 边缘手势是这个主题唯一的入口。
+        gesturesEnabled = true,
+        scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
+        drawerContent = {
+            // 面板用不透明的 surface 与 drawerContent 同色，避免右滑过程中抽屉背后透出内容。
+            ShellDrawerPanel(drawerContent, pageBackground, MaterialTheme.colorScheme.surface)
+        },
+        content = content
+    )
 }

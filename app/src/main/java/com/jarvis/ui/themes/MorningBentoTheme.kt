@@ -602,19 +602,27 @@ private fun BentoChat(ctx: ChatUiContext) {
             } else {
                 LazyColumn(state = list, modifier = Modifier.fillMaxWidth().weight(1f),
                     verticalArrangement = Arrangement.spacedBy(JarvisSpacing.cardGap)) {
-                    items(s.messages, key = { it.id }) { message -> BentoBubble(message) }
-                    item {
-                        JarvisIconRow(horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space2)) {
-                            JarvisIconAction(Icons.Filled.AccountTree, "从这条消息创建分支",
-                                { cb.onBranch(s.messages.lastOrNull()?.id) })
-                            JarvisIconAction(Icons.Filled.Restore, "撤销最后一条", cb.onUndoLatest,
-                                enabled = s.canUndoLatest)
-                            JarvisIconAction(
-                                if (s.editingLatest) Icons.Filled.Close else Icons.Filled.Edit,
-                                if (s.editingLatest) "取消编辑" else "编辑上一条",
-                                if (s.editingLatest) cb.onCancelEdit else cb.onEditLatest,
-                                enabled = s.editingLatest || s.canEditLatest)
-                        }
+                    // 三个消息动作不再单独占列表末尾一行：搬进最后一条消息气泡的右下角。
+                    // 可见性条件与原独立行完全一致（原来那一行只出现一次，与消息角色无关）——
+                    // 编辑/撤销的入口挂在用户自己的消息上，按角色收窄会让「编辑上一条」点不到。
+                    items(s.messages, key = { it.id }) { message ->
+                        val tail = message.id == s.messages.last().id
+                        BentoBubble(
+                            message,
+                            actions = if (tail) {
+                                {
+                                    BentoBubbleAction(Icons.Filled.AccountTree, "从这条消息创建分支",
+                                        { cb.onBranch(message.id) })
+                                    BentoBubbleAction(Icons.Filled.Restore, "撤销最后一条", cb.onUndoLatest,
+                                        enabled = s.canUndoLatest)
+                                    BentoBubbleAction(
+                                        if (s.editingLatest) Icons.Filled.Close else Icons.Filled.Edit,
+                                        if (s.editingLatest) "取消编辑" else "编辑上一条",
+                                        if (s.editingLatest) cb.onCancelEdit else cb.onEditLatest,
+                                        enabled = s.editingLatest || s.canEditLatest)
+                                }
+                            } else null
+                        )
                     }
                 }
             }
@@ -658,9 +666,36 @@ private fun BentoChat(ctx: ChatUiContext) {
     }
 }
 
-/** 气泡：primaryContainer 底（用户侧 secondaryContainer 区分），紧角只在时间戳对侧。 */
+/** 气泡内右下角的迷你动作：视觉图标 24dp，触达仍由 [JarvisSize.minTouch]（44dp）方框承担。 */
 @Composable
-private fun BentoBubble(message: ChatMessage) {
+private fun BentoBubbleAction(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true
+) {
+    require(contentDescription.isNotBlank()) { "消息动作必须带 contentDescription，否则无障碍丢失语义" }
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.size(JarvisSize.minTouch).clip(JarvisShapes.pill)
+            .clickable(role = Role.Button, enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        // 默认压到 onSurfaceVariant（原 tone 即 NEUTRAL），只有禁用再降到 38%。
+        Icon(icon, contentDescription,
+            tint = if (enabled) colors.onSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.38f),
+            modifier = Modifier.size(24.dp))
+    }
+}
+
+/**
+ * 气泡：primaryContainer 底（用户侧 secondaryContainer 区分），紧角只在时间戳对侧。
+ *
+ * [actions] 仅最后一条消息传入（与原独立动作行的可见性一致，不分角色）：三个消息操作图标
+ * 落在气泡右下角的一行里，不再单独占列表末尾一行。
+ */
+@Composable
+private fun BentoBubble(message: ChatMessage, actions: (@Composable RowScope.() -> Unit)? = null) {
     val user = message.role == ChatMessageRole.USER
     val colors = MaterialTheme.colorScheme
     val shape = if (user) BubbleUser else BubbleBot
@@ -668,13 +703,20 @@ private fun BentoBubble(message: ChatMessage) {
         Column(
             Modifier.fillMaxWidth(0.88f).clip(shape)
                 .background(if (user) colors.secondaryContainer else colors.primaryContainer)
-                .padding(horizontal = JarvisSpacing.cardPadding, vertical = JarvisSpacing.insetCardPadding)
+                .padding(start = JarvisSpacing.cardPadding, top = JarvisSpacing.insetCardPadding,
+                    end = JarvisSpacing.cardPadding,
+                    bottom = if (actions == null) JarvisSpacing.insetCardPadding else JarvisSpacing.space2)
         ) {
             Text(message.content, style = JarvisType.bodyBase,
                 color = if (user) colors.onSecondaryContainer else colors.onPrimaryContainer)
             BentoGap(JarvisSpacing.space3)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.Start else Arrangement.End) {
                 Text(bentoClock(message.createdAt), style = JarvisType.codeInline, color = colors.onSurfaceVariant)
+            }
+            if (actions != null) {
+                Row(Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space2, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically) { actions() }
             }
         }
     }

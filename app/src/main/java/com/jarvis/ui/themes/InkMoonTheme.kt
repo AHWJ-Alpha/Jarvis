@@ -59,9 +59,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -401,7 +403,7 @@ internal object InkMoonTheme : JarvisThemeModule {
                             modifier = Modifier.fillMaxWidth().heightIn(min = BannerHeight)
                         )
                         Spacer(Modifier.height(JarvisSpacing.sectionGap))
-                        GalleryTitle("对话", "在消息下方编辑、撤销或创建分支")
+                        GalleryTitle("对话", "在最新一条的右下角编辑、撤销或创建分支")
                     }
                     if (state.messages.isEmpty()) {
                         item {
@@ -435,17 +437,54 @@ internal object InkMoonTheme : JarvisThemeModule {
         ) {
             Text(if (message.role == ChatMessageRole.USER) "你" else "Jarvis", color = palette.primary, style = JarvisType.labelBadge)
             Spacer(Modifier.height(JarvisSpacing.rowGap))
-            Line(message.content, JarvisType.bodyBase, palette.onBackground)
-            if (isLatest) {
-                Spacer(Modifier.height(JarvisSpacing.rowGap))
-                JarvisIconRow(Modifier.heightIn(min = JarvisSize.denseRowHeight)) {
-                    if (state.canEditLatest) JarvisIconAction(Icons.Default.Edit, "编辑这条消息", cb.onEditLatest)
-                    if (state.canUndoLatest) JarvisIconAction(Icons.Default.Undo, "撤销这一轮", cb.onUndoLatest)
-                    JarvisIconAction(Icons.Default.CallSplit, "从这里创建分支", { cb.onBranch(message.id) })
-                }
+            // 气泡：宣纸再深一层的薄底 + 一根发丝墨线，不叠第二层卡片；
+            // 编辑/撤销/分支收进气泡右下角，不再单独占一行。可见性条件与原来一致（只看 isLatest）。
+            Column(
+                Modifier.fillMaxWidth()
+                    .fieldBox(JarvisShapes.sm, palette.surfaceContainerLow, palette.borderSubtle)
+                    .padding(start = JarvisSpacing.space5, end = JarvisSpacing.space2, top = JarvisSpacing.space3)
+            ) {
+                Line(message.content, JarvisType.bodyBase, palette.onBackground)
+                if (isLatest) BubbleActions(message, state, cb)
             }
             Spacer(Modifier.height(JarvisSpacing.cardGap))
             JarvisDivider()
+        }
+    }
+
+    /**
+     * 气泡右下角的三个操作：44dp 触达方框里只画 24dp 图标、间距压到 4dp。
+     * 方框自带的上下留白就是气泡底部的呼吸，所以气泡不为这行再另留 padding，
+     * 整体比原来「8dp 间隔 + 48dp 独立行」矮 4dp。
+     */
+    @Composable
+    private fun BubbleActions(
+        message: ChatMessage,
+        state: ChatUiContext.ChatState,
+        cb: ChatUiContext.ChatCallbacks
+    ) {
+        val palette = inkPalette()
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space2),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Spacer(Modifier.weight(1f))
+            if (state.canEditLatest) BubbleAction(Icons.Default.Edit, "编辑这条消息", palette.onSurfaceVariant, cb.onEditLatest)
+            if (state.canUndoLatest) BubbleAction(Icons.Default.Undo, "撤销这一轮", palette.onSurfaceVariant, cb.onUndoLatest)
+            BubbleAction(Icons.Default.CallSplit, "从这里创建分支", palette.onSurfaceVariant) { cb.onBranch(message.id) }
+        }
+    }
+
+    /** 气泡内图标动作：零文字，语义全靠 contentDescription；视觉 24dp、触达 [JarvisSize.minTouch]。 */
+    @Composable
+    private fun BubbleAction(icon: ImageVector, description: String, tint: Color, onClick: () -> Unit) {
+        Box(
+            Modifier.size(JarvisSize.minTouch).clip(JarvisShapes.pill)
+                .clickable(role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(24.dp))
         }
     }
     /** 输入区：方框输入 + 44dp 圆形发送键；墨线只用发丝线，不加第二层卡片。 */
