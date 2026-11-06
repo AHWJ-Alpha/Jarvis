@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -59,6 +60,8 @@ import com.jarvis.app.R
 import com.jarvis.app.runtime.ChatMessage
 import com.jarvis.app.runtime.ChatMessageRole
 import com.jarvis.app.runtime.ChatSession
+import com.jarvis.app.runtime.Preflight
+import com.jarvis.app.runtime.PreflightItem
 import com.jarvis.app.runtime.RuntimeState
 import com.jarvis.app.runtime.WorkspaceProfile
 import com.jarvis.ui.components.*
@@ -216,14 +219,38 @@ internal class MistNightTheme : JarvisThemeModule {
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // 空态插画：整块 banner 不透明铺满，不叠任何 alpha 层。
-                    Image(
-                        painter = painterResource(artwork.banner),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.CenterEnd,
+                    // 空态 hero 卡：banner 全幅铺满、圆角 24 玻璃卡，底部左侧压主题自己的 story/description。
+                    Box(
                         modifier = Modifier.fillMaxWidth().height(172.dp).clip(JarvisShapes.xl)
-                    )
+                    ) {
+                        Image(
+                            painter = painterResource(artwork.banner),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.CenterEnd,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Transparent,
+                                        MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f)
+                                    )
+                                )
+                            )
+                        )
+                        Column(
+                            modifier = Modifier.align(Alignment.BottomStart)
+                                .padding(JarvisSpacing.space5),
+                            verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space2)
+                        ) {
+                            Text(story, style = JarvisType.titleBlock,
+                                color = MaterialTheme.colorScheme.onSurface)
+                            Text(description, style = JarvisType.bodyMeta,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     Spacer(Modifier.height(JarvisSpacing.space5))
                     Text("让想法，\n开始行动。", style = JarvisType.titleScreen,
                         color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
@@ -282,38 +309,64 @@ internal class MistNightTheme : JarvisThemeModule {
                     JarvisIconAction(Icons.Default.Refresh, "刷新自动化", cb.onRefresh)
                     JarvisIconAction(Icons.Default.Add, "新建规则", cb.onCreateRuleStart)
                 })
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
+            Row(Modifier.weight(1f).fillMaxWidth()
                 .padding(horizontal = JarvisSpacing.pageHorizontal),
-                verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space7)) {
-                val access = if (state.notificationAccess) "已授权" else "未授权"
-                val a11y = if (state.accessibilityGranted) "已连接" else "未连接"
-                MistCard("运行前检查", "通知访问：" + access + " · 无障碍：" + a11y) {
-                    NoticeLine("规则默认暂停；启用后只匹配目标应用通知，并在完成后核实结果。")
-                    if (!state.notificationAccess || !state.accessibilityGranted) {
-                        JarvisIconRow(Modifier.heightIn(min = JarvisSize.denseRowHeight)) {
-                            if (!state.notificationAccess) {
-                                JarvisIconAction(Icons.Default.Notifications, "授权通知访问",
-                                    onClick = { cb.onRequestNotificationAccess() })
-                            }
-                            if (!state.accessibilityGranted) {
-                                JarvisIconAction(Icons.Default.Accessibility, "开启无障碍服务",
-                                    onClick = { cb.onRequestAccessibility() })
+                horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space5)) {
+                // 左栏 55%：列表/空态/表单原样搬入；权限申请等可操作提示保留在左，右栏面板只读。
+                Column(Modifier.weight(0.55f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space7)) {
+                    MistSectionCard(modifier = Modifier.fillMaxWidth(),
+                        contentPadding = JarvisSpacing.space6) {
+                        NoticeLine("规则默认暂停；启用后只匹配目标应用通知，并在完成后核实结果。")
+                        if (!state.notificationAccess || !state.accessibilityGranted) {
+                            JarvisIconRow(Modifier.heightIn(min = JarvisSize.denseRowHeight)) {
+                                if (!state.notificationAccess) {
+                                    JarvisIconAction(Icons.Default.Notifications, "授权通知访问",
+                                        onClick = { cb.onRequestNotificationAccess() })
+                                }
+                                if (!state.accessibilityGranted) {
+                                    JarvisIconAction(Icons.Default.Accessibility, "开启无障碍服务",
+                                        onClick = { cb.onRequestAccessibility() })
+                                }
                             }
                         }
+                        if (!state.runtimeReady) {
+                            NoticeLine("运行时尚未就绪，启用后规则无法执行。", tone = NoticeTone.ERROR)
+                        }
+                        if (state.notice.isNotBlank()) NoticeLine(state.notice, tone = NoticeTone.ERROR)
                     }
-                    if (!state.runtimeReady) {
-                        NoticeLine("运行时尚未就绪，启用后规则无法执行。", tone = NoticeTone.ERROR)
-                    }
-                    if (state.notice.isNotBlank()) NoticeLine(state.notice, tone = NoticeTone.ERROR)
-                }
                 if (state.rules.isEmpty() && !state.creatingRule) {
-                    EmptyStatePanel("还没有自动化", Modifier.fillMaxWidth(),
-                        illustration = artwork.banner,
-                        subtitle = "在对话里说“当哔哩哔哩上有人回复我就立刻回复”，或点下面的按钮直接新建一条。",
-                        action = {
-                            JarvisIconAction(Icons.Default.Add, "新建规则",
-                                onClick = cb.onCreateRuleStart, tone = JarvisActionTone.ACCENT)
-                        })
+                    Column(Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space5),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        // 竖长圆角插画卡：portrait_room 竖图，圆角 xl，高 420dp。
+                        Image(
+                            painter = painterResource(R.drawable.theme_mist_night_portrait_room),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.width(260.dp).height(420.dp).clip(JarvisShapes.xl)
+                        )
+                        Text("还没有自动化", style = JarvisType.titleScreen,
+                            color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
+                        Text("在对话里说“当哔哩哔哩上有人回复我就立刻回复”，或点下面的按钮直接新建一条。",
+                            style = JarvisType.bodyMeta, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center)
+                        // 「新建」主按钮：胶囊渐变底（primary → secondary），回调原样。
+                        Row(
+                            Modifier.clip(JarvisShapes.pill)
+                                .background(Brush.horizontalGradient(
+                                    listOf(MaterialTheme.colorScheme.primary,
+                                        MaterialTheme.colorScheme.secondary)))
+                                .clickable(role = Role.Button) { cb.onCreateRuleStart() }
+                                .padding(horizontal = JarvisSpacing.space6, vertical = JarvisSpacing.space3),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Add, null, Modifier.size(JarvisSize.toolbarIcon),
+                                tint = MaterialTheme.colorScheme.onPrimary)
+                            Spacer(Modifier.width(JarvisSpacing.space2))
+                            Text("新建规则", style = JarvisType.titleItem,
+                                color = MaterialTheme.colorScheme.onPrimary)
+                        }
+                    }
                 }
                 // 新建草案表单：画师字段只在 Pixiv 类型时出现，校验失败回填 ruleDraftError。
                 if (state.creatingRule) {
@@ -392,6 +445,66 @@ internal class MistNightTheme : JarvisThemeModule {
                     }
                 }
                 Spacer(Modifier.height(JarvisSpacing.space5))
+                }
+                // 右栏 45%：常驻玻璃面板「运行前检查」——只读展示 Preflight 快照，进入页面取一次。
+                Column(Modifier.weight(0.45f).verticalScroll(rememberScrollState())) {
+                    val context = LocalContext.current
+                    var preflightItems by remember { mutableStateOf(emptyList<PreflightItem>()) }
+                    LaunchedEffect(Unit) { preflightItems = Preflight.snapshot(context) }
+                    val access = if (state.notificationAccess) "已授权" else "未授权"
+                    val a11y = if (state.accessibilityGranted) "已连接" else "未连接"
+                    MistCard("运行前检查", "通知访问：" + access + " · 无障碍：" + a11y) {
+                        preflightItems.forEach { item ->
+                            Row(Modifier.fillMaxWidth().heightIn(min = JarvisSize.denseRowHeight),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(40.dp).clip(JarvisShapes.pill)
+                                    .background(MaterialTheme.colorScheme.surfaceContainer),
+                                    contentAlignment = Alignment.Center) {
+                                    val rowIcon = when (item.id) {
+                                        "permissions" -> Icons.Default.Shield
+                                        "network" -> Icons.Default.Wifi
+                                        "storage" -> Icons.Default.Storage
+                                        "battery" -> Icons.Default.BatteryFull
+                                        else -> Icons.Default.Language
+                                    }
+                                    Icon(rowIcon, null, Modifier.size(JarvisSize.toolbarIcon),
+                                        tint = if (item.ok) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.error)
+                                }
+                                Spacer(Modifier.width(JarvisSpacing.space3))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(item.title, style = JarvisType.titleItem,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f))
+                                        Text(item.status, style = JarvisType.bodyMeta,
+                                            color = if (item.ok) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.error)
+                                    }
+                                    Text(item.subtitle, style = JarvisType.bodyMeta,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Spacer(Modifier.width(JarvisSpacing.space2))
+                                Icon(Icons.Default.ChevronRight, null,
+                                    Modifier.size(JarvisSize.toolbarIcon),
+                                    tint = MaterialTheme.colorScheme.outline)
+                            }
+                            JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space2))
+                        }
+                        // 底部提示条：全部 required 项通过 → 通过文案；否则「存在未通过项」。
+                        val corePassed = preflightItems.isNotEmpty() &&
+                            preflightItems.filter { it.required }.all { it.ok }
+                        Box(Modifier.fillMaxWidth().clip(JarvisShapes.sm)
+                            .background(if (corePassed) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.errorContainer)
+                            .padding(JarvisSpacing.space4)) {
+                            Text(if (corePassed) "所有核心检查已通过，可以开始运行" else "存在未通过项",
+                                style = JarvisType.bodyMeta,
+                                color = if (corePassed) MaterialTheme.colorScheme.onPrimaryContainer
+                                else MaterialTheme.colorScheme.onErrorContainer)
+                        }
+                    }
+                }
             }
             MistBottomBar(ctx.shell)
         }
@@ -688,8 +801,6 @@ internal class MistNightTheme : JarvisThemeModule {
                             onClick = { cb.onRefreshRuntime() })
                     }
                     JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
-                    SettingSwitchRow("启用悬浮球", state.floatingEnabled, cb.onFloatingEnabledChange,
-                        subtitle = "语音任务识别后会直接交给 Jarvis 执行")
                     val overlay = if (state.overlayGranted) "已授权" else "未授权"
                     val a11y = if (state.accessibilityGranted) "已启用" else "未启用"
                     NoticeLine("悬浮窗：" + overlay + " · 无障碍：" + a11y)
@@ -703,14 +814,69 @@ internal class MistNightTheme : JarvisThemeModule {
                         cb.onAccessibilityAutoConnectChange, subtitle = "需要 root 完全模式；关闭不会撤销已有授权")
                 }
                 SectionHeader("浮窗与手势")
+                // 卡片A「头像边长」：横排尺寸卡；值与标签沿用现网 avatarSizeChoices，选中＝primary 描边＋右上对勾。
+                MistCard("头像边长", state.avatarSizeDp.toString() + " dp") {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space3)) {
+                        state.avatarSizeChoices.forEach { size ->
+                            val isCurrent = size == state.avatarSizeDp
+                            Column(
+                                Modifier.width(76.dp)
+                                    .clip(JarvisShapes.md)
+                                    .background(if (isCurrent) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainer)
+                                    .border(1.dp,
+                                        if (isCurrent) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant,
+                                        JarvisShapes.md)
+                                    .clickable(role = Role.RadioButton) { cb.onAvatarSizeChange(size) }
+                                    .padding(JarvisSpacing.space3)
+                                    .semantics { selected = isCurrent },
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(contentAlignment = Alignment.TopEnd) {
+                                    Image(painterResource(artwork.avatar), null,
+                                        Modifier.size(40.dp).clip(JarvisShapes.pill),
+                                        contentScale = ContentScale.Crop)
+                                    if (isCurrent) {
+                                        Box(Modifier.size(16.dp).clip(JarvisShapes.pill)
+                                            .background(MaterialTheme.colorScheme.primary),
+                                            contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Default.Check, null,
+                                                Modifier.size(12.dp),
+                                                tint = MaterialTheme.colorScheme.onPrimary)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(JarvisSpacing.space2))
+                                Text(size.toString(), style = JarvisType.titleBlock,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface)
+                                Text(size.toString() + "dp", style = JarvisType.bodyMeta,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (isCurrent) {
+                                    Text("当前", style = JarvisType.bodyMeta,
+                                        color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+                // 卡片B「浮球功能」：现网浮球开关（自安全分节搬入，键与语义零变化）+ 浮窗行为控件原样保留。
                 MistSectionCard(modifier = Modifier.fillMaxWidth(),
                     contentPadding = JarvisSpacing.space6) {
-                    ListRow(title = "头像边长", subtitle = state.avatarSizeDp.toString() + " dp",
-                        trailing = { JarvisGlyphLabel(Icons.Default.CheckCircle, "当前",
-                            tone = JarvisActionTone.ACCENT) })
-                    MistChipRow(state.avatarSizeChoices.map { it.toString() + "dp" },
-                        state.avatarSizeChoices.indexOf(state.avatarSizeDp),
-                        { cb.onAvatarSizeChange(state.avatarSizeChoices[it]) })
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(40.dp).clip(JarvisShapes.sm)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.PictureInPicture, null,
+                                Modifier.size(JarvisSize.toolbarIcon),
+                                tint = MaterialTheme.colorScheme.primary)
+                        }
+                        Spacer(Modifier.width(JarvisSpacing.space3))
+                        SettingSwitchRow("启用悬浮球", state.floatingEnabled, cb.onFloatingEnabledChange,
+                            subtitle = "语音任务识别后会直接交给 Jarvis 执行",
+                            modifier = Modifier.weight(1f))
+                    }
                     JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
                     ListRow(title = "悬浮球边长", subtitle = state.floatingSizeDp.toString() + " dp")
                     MistChipRow(state.avatarSizeChoices.map { it.toString() + "dp" },
@@ -956,13 +1122,10 @@ private fun MistComposer(
     JarvisCard(modifier = Modifier.fillMaxWidth(),
         contentPadding = JarvisSpacing.space5,
         border = BorderStroke(JarvisElevation.level1, scheme.outlineVariant)) {
-        Row(verticalAlignment = Alignment.Bottom) {
+        Column(verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space3)) {
             Box(
-                Modifier.weight(1f)
+                Modifier.fillMaxWidth()
                     .heightIn(min = JarvisSize.rowMinHeight)
-                    .clip(JarvisShapes.sm)
-                    .background(scheme.surfaceContainerHigh.copy(alpha = 0.85f))
-                    .padding(horizontal = JarvisSpacing.space4, vertical = JarvisSpacing.space3)
             ) {
                 BasicTextField(
                     value = draft, onValueChange = cb.onDraftChange,
@@ -981,9 +1144,10 @@ private fun MistComposer(
                     }
                 )
             }
-            Spacer(Modifier.width(JarvisSpacing.space3))
-            JarvisIconAction(Icons.Default.Mic, "语音转文字", cb.onVoiceInput)
-            Box(
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                JarvisIconAction(Icons.Default.Mic, "语音转文字", cb.onVoiceInput)
+                Spacer(Modifier.weight(1f))
+                Box(
                 Modifier.size(JarvisSize.sendButton).clip(JarvisShapes.pill)
                     .background(if (sendEnabled) scheme.primary else scheme.surfaceContainerHigh)
                     .mistPressScale(motionOn)
@@ -996,6 +1160,7 @@ private fun MistComposer(
         }
     }
 }
+}
 
 /**
  * 自绘底栏：高 JarvisSize.bottomBarHeight(52dp)。栏面直接用 surface（0.90 透明度，半透明栏面），
@@ -1006,9 +1171,15 @@ private fun MistBottomBar(shell: ShellUiContext) {
     val scheme = MaterialTheme.colorScheme
     val motionOn = rememberMistMotionEnabled()
     val tabs = if (shell.tabs.isEmpty()) ShellUiContext.DefaultTabs else shell.tabs
-    Column(Modifier.fillMaxWidth().background(scheme.surface)) {
-        JarvisDivider()
-        Row(Modifier.fillMaxWidth().height(JarvisSize.bottomBarHeight),
+    Box(Modifier.fillMaxWidth()
+        .padding(horizontal = JarvisSpacing.pageHorizontal, vertical = JarvisSpacing.space3)) {
+        Row(
+            Modifier.fillMaxWidth()
+                .height(JarvisSize.bottomBarHeight)
+                .clip(JarvisShapes.pill)
+                .background(scheme.surface.copy(alpha = 0.80f))
+                .border(1.dp, scheme.outlineVariant, JarvisShapes.pill)
+                .padding(horizontal = JarvisSpacing.space2),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically) {
             tabs.forEachIndexed { index, tab ->
@@ -1018,8 +1189,8 @@ private fun MistBottomBar(shell: ShellUiContext) {
                         .weight(1f)
                         .heightIn(min = JarvisSize.minTouch)
                         .offset(y = if (active) -2.dp else 0.dp)
-                        .clip(JarvisShapes.md)
-                        .background(if (active) scheme.surfaceContainer else scheme.surface)
+                        .clip(JarvisShapes.pill)
+                        .background(if (active) scheme.primaryContainer else Color.Transparent)
                         .clickable(role = Role.Tab) {
                             if (tab.opensFloating) shell.onOpenFloating() else shell.onNavigate(index)
                         }
