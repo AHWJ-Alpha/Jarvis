@@ -1,5 +1,7 @@
 <resources>
     <color name="jarvis_ink">#10212B</color>
-    <color name="jarvis_teal">#176B87</color>
-    <color name="jarvis_mist">#F4F7F6</color>
+    <!-- 冷雾浅背景（规范 #F4F5F9）；原 #F4F7F6，仅调色值，键名与引用点不变。 -->
+    <color name="jarvis_mist">#F4F5F9</color>
+    <!-- 冷雾主色雾蓝（规范 #8FA8C8）；原 jarvis_teal #176B87 只被 styles.xml 的 colorAccent 引用。 -->
+    <color name="jarvis_teal">#8FA8C8</color>
 </resources>

@@ -102,6 +102,27 @@ object JarvisMotion {
         animationSpec = pressSpec,
         label = "press-scale"
     )
+
+    // ── 冷雾新增（只增不改：上方 Fast/Base/Slow/PressScale/pressSpec 全部保持原值）────
+
+    /** 进出场淡入时长（规范 180–240ms 取 200ms）。 */
+    const val EnterMs = 200
+
+    /** 进出场淡出时长（规范 180–240ms 取 180ms）。 */
+    const val ExitMs = 180
+
+    /** 进出场位移（规范淡入淡出 ≤6px，滑入滑出都从这个距离起落）。 */
+    val EnterRise = 6.dp
+
+    /** 呼吸半周期（完整呼吸 5s，落在规范 4–6s 内；tween 半程 + Reverse 即一个完整呼吸）。 */
+    const val BreathHalfCycleMs = 2500
+
+    /** 呼吸透明度区间（规范 0.55↔0.9）。 */
+    const val BreathAlphaMin = 0.55f
+    const val BreathAlphaMax = 0.9f
+
+    /** 冷雾按压缩放（规范 0.98）。既有 [PressScale] 0.96 是老组件手感，保持不动。 */
+    const val SoftPressScale = 0.98f
 }
 
 /**
@@ -314,4 +335,44 @@ fun Modifier.jarvisPressScale(): Modifier = composed {
             }
         }
     }
+}
+
+/**
+ * 冷雾玻璃材质 token（新增；本文件上方所有既有 token 的值一字未动）。
+ *
+ * 玻璃 = 低透明表面 + 1dp 白 6% 内描边 + 软影（不用方硬影）；
+ * 毛玻璃 = blur + 饱和度提升，仅 API 31+ 生效，低版本由 [com.jarvis.ui.components.jarvisFrost]
+ * 自动回退为不处理（调用方仍叠 [com.jarvis.ui.components.GlassSurface] 玻璃底）。
+ */
+object JarvisGlass {
+    /** 玻璃表面底色不透明度：低透明，下层内容隐约透出。 */
+    const val SurfaceAlpha = 0.90f
+
+    /** 内描边颜色：1px 白 6%（规范玻璃内描边）。 */
+    val InnerStrokeColor: Color = Color.White.copy(alpha = 0.06f)
+
+    /** 内描边宽度：1dp（≈1px）。 */
+    val InnerStrokeWidth = 1.dp
+
+    /** 软影颜色：深雾色 20% 不透明度，替代方硬影。 */
+    val SoftShadowColor: Color = Color(0x330F1218)
+
+    /** 软影高度。 */
+    val SoftShadowElevation = 8.dp
+
+    /** 毛玻璃 blur 半径（API 31+）。 */
+    val FrostBlurRadius = 16.dp
+
+    /** 毛玻璃饱和度提升系数（1 = 不变）。 */
+    const val FrostSaturation = 1.35f
+}
+
+/**
+ * 氛围元素配额（设计约束 token 化，供组件默认值取用）：
+ * 每屏 ≤2 处、透明度 6–12%、不压正文。≤2 处是构图约束，由调用方保证，组件不做运行时计数。
+ */
+object JarvisAmbient {
+    const val MaxPerScreen = 2
+    const val AlphaMin = 0.06f
+    const val AlphaMax = 0.12f
 }

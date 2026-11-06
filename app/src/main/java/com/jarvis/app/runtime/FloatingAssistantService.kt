@@ -1034,9 +1034,9 @@ class FloatingAssistantService : Service() {
         setOnClickListener { action() }
     }
 
-    /** 面板：1dp 描边代替 elevation 方影；折叠/进度态 root 会被换成透明 drawable，这里只管展开态。 */
+    /** 面板：1dp 白 6% 玻璃内描边代替 elevation 方影（panel 已是 90% 半透明玻璃底）；折叠/进度态 root 会被换成透明 drawable，这里只管展开态。 */
     private fun panelDrawable(colors: FloatingThemeColors): GradientDrawable =
-        rounded(colors.panel, 24, colors.bubbleRing)
+        rounded(colors.panel, 24, colors.glassStroke)
 
     /** 气泡描边环：与气泡同尺寸、跟随 shape，垫在圆形裁切的头像下面，只露出外缘约 1dp。 */
     private fun bubbleRingDrawable(colors: FloatingThemeColors): GradientDrawable = GradientDrawable().apply {

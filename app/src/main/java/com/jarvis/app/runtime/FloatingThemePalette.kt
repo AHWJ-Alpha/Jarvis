@@ -37,7 +37,9 @@ internal data class FloatingThemeColors(
     val muted: Int,
     val bubbleRing: Int,
     val error: Int,
-    val onError: Int
+    val onError: Int,
+    /** 玻璃面板内描边：1dp 白 6%（冷雾玻璃规范），替代原 bubbleRing 外描边。 */
+    val glassStroke: Int = 0x0FFFFFFF
 ) {
     /** 标题栏带：面板色向标题色提亮 10%，浅色主题下即"更白"，深色主题下即"更亮"。 */
     val header: Int get() = blend(panel, title, 0.10f)
@@ -74,7 +76,9 @@ internal object FloatingThemePalette {
             themeId = module.id,
             mode = mode,
             avatarRes = module.artwork.avatar,
-            panel = spec.panel.toArgb(),
+            // 冷雾玻璃：面板压到 90% 不透明度（0xE6），下层隐约透出；header/field/notice/buttonFill
+            // 由 blend() 从 panel 派生、继承该 alpha，文本色（title/body/accent）保持不透明保证对比度。
+            panel = withAlpha(spec.panel.toArgb(), 0xE6),
             title = spec.title.toArgb(),
             body = spec.body.toArgb(),
             accent = spec.accent.toArgb(),

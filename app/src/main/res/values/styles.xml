@@ -5,5 +5,7 @@
         <item name="android:navigationBarColor">@color/jarvis_mist</item>
         <item name="android:statusBarColor">@color/jarvis_mist</item>
         <item name="android:windowLightStatusBar">true</item>
+        <!-- 闪屏/冷启动窗口底色：原为父主题默认白，改指冷雾浅底（与状态栏同色，启动瞬间不出现白/色差硬线）。 -->
+        <item name="android:windowBackground">@color/jarvis_mist</item>
     </style>
 </resources>

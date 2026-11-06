@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.ui.components.GlassSurface
 
 // Keep the order stable: existing installs persist the ordinal in SharedPreferences.
 internal enum class JarvisTheme(
@@ -120,8 +121,13 @@ internal fun ThemeIllustration(
 ) {
     val theme = LocalJarvisTheme.current
     val colors = MaterialTheme.colorScheme
-    Surface(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
-        color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant)) {
+    // 换肤：玻璃表面替代实心 Surface+外描边；插画位尺寸（116/184dp）与内容结构不动。
+    GlassSurface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = colors.surface,
+        contentPadding = 0.dp
+    ) {
         Box(Modifier.height(if (compact) 116.dp else 184.dp)) {
             Image(painterResource(theme.artwork), contentDescription = null,
                 contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -148,15 +154,26 @@ internal fun ThemePicker(selected: JarvisTheme, onSelect: (JarvisTheme) -> Unit)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         JarvisTheme.entries.forEach { theme ->
             val active = selected == theme
-            Surface(shape = RoundedCornerShape(18.dp),
+            // 换肤：毛玻璃卡片 + 选中态主色光条；点击语义（RadioButton/onClickLabel）与回调原样保留。
+            GlassSurface(
+                shape = RoundedCornerShape(16.dp),
                 color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.background,
-                border = BorderStroke(if (active) 2.dp else 1.dp,
-                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth().clickable(
-                    role = androidx.compose.ui.semantics.Role.RadioButton,
-                    onClickLabel = "切换到${theme.label}主题", onClick = { onSelect(theme) }
-                ).then(Modifier.semanticsSelected(active))) {
+                contentPadding = 0.dp,
+                onClick = { onSelect(theme) },
+                onClickLabel = "切换到${theme.label}主题",
+                role = androidx.compose.ui.semantics.Role.RadioButton,
+                modifier = Modifier.fillMaxWidth().then(Modifier.semanticsSelected(active))
+            ) {
                 Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // 选中态主色光条（装饰位；插画 84×68dp、文本、色点、对勾全部原样）。
+                    Box(
+                        Modifier
+                            .width(4.dp)
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    )
+                    Spacer(Modifier.width(10.dp))
                     Image(painterResource(theme.artwork), contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.size(width = 84.dp, height = 68.dp).clip(RoundedCornerShape(11.dp)))
