@@ -2,6 +2,7 @@ package com.jarvis.ui.themes
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -68,51 +69,52 @@ internal class DeepNightTheme : JarvisThemeModule {
     override val palette = ThemePalette(
         primary = Color(0xFF56C4E0), onPrimary = Color(0xFF00232E),
         secondary = Color(0xFF8FD6E8), onSecondary = Color(0xFF04222C),
-        background = Color(0xFF050A10), onBackground = Color(0xFFE4EFF6),
-        surface = Color(0xFF16232F), onSurface = Color(0xFFE4EFF6),
-        surfaceContainerLow = Color(0xFF0C1620), surfaceContainer = Color(0xFF1B2A38),
-        surfaceContainerHigh = Color(0xFF243543), onSurfaceVariant = Color(0xFFA3B7C6),
-        outline = Color(0xFF3A5262), borderSubtle = Color(0xFF354B59), divider = Color(0xFF1A2630),
+        background = Color(0xFF090913), onBackground = Color(0xFFE4EFF6),
+        surface = Color(0xFF191F2E), onSurface = Color(0xFFE4EFF6),
+        surfaceContainerLow = Color(0xFF101322), surfaceContainer = Color(0xFF1F2537),
+        surfaceContainerHigh = Color(0xFF2A2E43), onSurfaceVariant = Color(0xFFA6B4C6),
+        outline = Color(0xFF434C63), borderSubtle = Color(0xFF3E4459), divider = Color(0xFF1E2133),
         error = Color(0xFFFF8A8A), onError = Color(0xFF3A0507),
         errorContainer = Color(0xFF4A1219), onErrorContainer = Color(0xFFFFD9DA),
-        scrim = Color(0xFF000000), accentSoft = Color(0xFF12333F), glow = Color(0xFF7AD9F5),
-        primaryContainer = Color(0xFF12333F), onPrimaryContainer = Color(0xFF7AD9F5)
+        scrim = Color(0xFF000000), accentSoft = Color(0xFF152E3E), glow = Color(0xFF7AD9F5),
+        primaryContainer = Color(0xFF152E3E), onPrimaryContainer = Color(0xFF7AD9F5)
     )
 
     /**
-     * 暗色：深海夜航本体。层次全由明度差承担（卡片不画描边）：
-     * borderSubtle/surface 1.75:1、surface 比 background 高 10.5 L*、onSurface 13.66:1、
-     * onSurfaceVariant 7.71:1、onPrimary 8.10:1。surfaceContainer 三阶继续向上分层。
+     * 暗色：深海夜航本体。层次全由明度差承担（卡片不画描边）。
+     * 冷调微调后自算（括号内为改前旧值）：borderSubtle/surface 1.70:1（1.75）、
+     * surface 比 background 高 9.14 L*（10.5，仍 ≥2.5）、onSurface 14.08:1（13.66）、
+     * onSurfaceVariant 7.81:1（7.71）、onPrimary 8.10:1（不变）。surfaceContainer 三阶继续向上分层。
      */
     override val darkPalette = ThemePalette(
         primary = Color(0xFF56C4E0), onPrimary = Color(0xFF00232E),
         secondary = Color(0xFF8FD6E8), onSecondary = Color(0xFF04222C),
-        background = Color(0xFF050A10), onBackground = Color(0xFFE4EFF6),
-        surface = Color(0xFF16232F), onSurface = Color(0xFFE4EFF6),
-        surfaceContainerLow = Color(0xFF0C1620), surfaceContainer = Color(0xFF1B2A38),
-        surfaceContainerHigh = Color(0xFF243543), onSurfaceVariant = Color(0xFFA3B7C6),
-        outline = Color(0xFF3A5262), borderSubtle = Color(0xFF354B59), divider = Color(0xFF1A2630),
+        background = Color(0xFF090913), onBackground = Color(0xFFE4EFF6),
+        surface = Color(0xFF191F2E), onSurface = Color(0xFFE4EFF6),
+        surfaceContainerLow = Color(0xFF101322), surfaceContainer = Color(0xFF1F2537),
+        surfaceContainerHigh = Color(0xFF2A2E43), onSurfaceVariant = Color(0xFFA6B4C6),
+        outline = Color(0xFF434C63), borderSubtle = Color(0xFF3E4459), divider = Color(0xFF1E2133),
         error = Color(0xFFFF8A8A), onError = Color(0xFF3A0507),
         errorContainer = Color(0xFF4A1219), onErrorContainer = Color(0xFFFFD9DA),
-        scrim = Color(0xFF000000), accentSoft = Color(0xFF12333F), glow = Color(0xFF7AD9F5),
-        primaryContainer = Color(0xFF12333F), onPrimaryContainer = Color(0xFF7AD9F5)
+        scrim = Color(0xFF000000), accentSoft = Color(0xFF152E3E), glow = Color(0xFF7AD9F5),
+        primaryContainer = Color(0xFF152E3E), onPrimaryContainer = Color(0xFF7AD9F5)
     )
 
     /**
      * 亮色：白日海面。不是把暗色调亮，而是换成「正午浅海」的独立一套：
-     * 背景是带天光的海雾（#E3EFF6, L* 93.8），卡片是浪尖白（#FBFDFE, L* 99.2），
-     * 文字是深海底色（#0B1E27），主色是收敛后的海水蓝（#0F6B85，配白字 6.07:1）。
-     * 指标：borderSubtle/surface 1.80:1、ΔL* 5.43、onSurface 16.74:1、
-     * onSurfaceVariant 6.98:1、onPrimary 6.07:1。
+     * 背景是带天光的冷海雾（#E4E9F4，冷调微调前 #E3EFF6），卡片是浪尖白（#FBFDFE, L* 99.2），
+     * 文字是深海底色（#0B1E27），主色是收敛后的海水蓝（#0F6B85，配白字 6.07:1，不变）。
+     * 指标（括号内为改前旧值）：borderSubtle/surface 1.83:1（1.80）、ΔL* 6.92（5.43）、
+     * onSurface 16.74:1（16.74）、onSurfaceVariant 6.98:1（6.98）、onPrimary 6.07:1（6.07）。
      */
     override val lightPalette = ThemePalette(
         primary = Color(0xFF0F6B85), onPrimary = Color(0xFFFFFFFF),
         secondary = Color(0xFF1E7C93), onSecondary = Color(0xFFFFFFFF),
-        background = Color(0xFFE3EFF6), onBackground = Color(0xFF0B1E27),
+        background = Color(0xFFE4E9F4), onBackground = Color(0xFF0B1E27),
         surface = Color(0xFFFBFDFE), onSurface = Color(0xFF0B1E27),
         surfaceContainerLow = Color(0xFFF3F9FC), surfaceContainer = Color(0xFFE9F3F8),
         surfaceContainerHigh = Color(0xFFDCEBF3), onSurfaceVariant = Color(0xFF3C5C6E),
-        outline = Color(0xFF6E8FA2), borderSubtle = Color(0xFFA9C3D2), divider = Color(0xFFCFE0EA),
+        outline = Color(0xFF74879F), borderSubtle = Color(0xFFB2BFD2), divider = Color(0xFFD6DCEA),
         error = Color(0xFFA8322C), onError = Color(0xFFFFFFFF),
         errorContainer = Color(0xFFFFE0DC), onErrorContainer = Color(0xFF440B08),
         scrim = Color(0xFF000000), accentSoft = Color(0xFFCDE9F4), glow = Color(0xFF7FD6EE),
@@ -227,7 +229,7 @@ internal class DeepNightTheme : JarvisThemeModule {
                             NoticeLine("暂无可用类型，请先刷新。", tone = NoticeTone.ERROR)
                         } else {
                             val kindIndex = kinds.indexOfFirst { it.key == state.ruleDraftKindKey }.coerceAtLeast(0)
-                            DeepChipRow(kinds.map { it.label }, kindIndex) { cb.onCreateRuleKindChange(kinds[it].key) }
+                            DeepChipRow(kinds.map { it.label }, kindIndex, { cb.onCreateRuleKindChange(kinds[it].key) })
                         }
                         DeepFields(
                             DeepFieldSpec(
@@ -412,10 +414,10 @@ internal class DeepNightTheme : JarvisThemeModule {
                                 NoticeLine("没有其他工作区可以移动。")
                             } else {
                                 NoticeLine("移动到：")
-                                DeepChipRow(targets, -1) { picked ->
+                                DeepChipRow(targets, -1, { picked ->
                                     cb.onMoveConversation(session.id, targets[picked])
                                     movingId = null
-                                }
+                                })
                             }
                         }
                         if (index != shown.lastIndex) JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space2))
@@ -453,7 +455,7 @@ internal class DeepNightTheme : JarvisThemeModule {
                     if (current != null) NoticeLine("${current.story} · ${current.description}")
                     DeepChipRow(state.themeOptions.map { it.label },
                         state.themeOptions.indexOfFirst { it.id == state.themeId },
-                        { cb.onThemeChangeById(state.themeOptions[it].id) })
+                        { cb.onThemeChangeById(state.themeOptions[it].id) }, glassStyle = true)
                     JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space2))
                     val modes = listOf(ThemeModeOverride.FOLLOW_SYSTEM, ThemeModeOverride.LIGHT, ThemeModeOverride.DARK)
                     val modeLabels = listOf("跟随系统", "浅色", "深色")
@@ -671,9 +673,13 @@ internal class DeepNightTheme : JarvisThemeModule {
     }
 }
 
-/** chip 行：行上下与 chip 之间各留 space3；选中态只用实心底色与文字色区分，不画任何描边。 */
+/**
+ * chip 行：行上下与 chip 之间各留 space3；选中态只用实心底色与文字色区分，不画任何描边。
+ * glassStyle=true 为纯视觉换肤（仅主题行开启）：玻璃卡质感（0.90 低透明表面 + 1dp 白 6% 内描边，
+ * 取自 JarvisGlass）+ 选中 chip 底部主色光条；尺寸、滚动、onClick 与语义一律原样。
+ */
 @Composable
-private fun DeepChipRow(items: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit) {
+private fun DeepChipRow(items: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit, glassStyle: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
     val scrollState = rememberScrollState()
     val positions = remember { mutableStateMapOf<Int, Pair<Int, Int>>() }
@@ -688,12 +694,22 @@ private fun DeepChipRow(items: List<String>, selectedIndex: Int, onSelect: (Int)
             scrollState.animateScrollTo((start - edgeMargin).coerceIn(0, scrollState.maxValue))
         }
     }
+    val rowChrome = if (glassStyle) {
+        Modifier
+            .clip(JarvisShapes.lg)
+            .background(scheme.surface.copy(alpha = JarvisGlass.SurfaceAlpha))
+            .border(JarvisGlass.InnerStrokeWidth * 2, JarvisGlass.InnerStrokeColor, JarvisShapes.lg)
+            .padding(horizontal = JarvisSpacing.space3, vertical = JarvisSpacing.space3)
+    } else {
+        Modifier.padding(vertical = JarvisSpacing.space3)
+    }
     Row(
-        Modifier.fillMaxWidth().padding(vertical = JarvisSpacing.space3).horizontalScroll(scrollState),
+        Modifier.fillMaxWidth().then(rowChrome).horizontalScroll(scrollState),
         horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space3),
         verticalAlignment = Alignment.CenterVertically
     ) {
         items.forEachIndexed { index, label ->
+            Box {
             FilterChip(
                 selected = index == selectedIndex,
                 onClick = { onSelect(index) },
@@ -712,6 +728,24 @@ private fun DeepChipRow(items: List<String>, selectedIndex: Int, onSelect: (Int)
                         if (positions[index] != next) positions[index] = next
                     }
             )
+            if (glassStyle && index == selectedIndex) {
+                Box(Modifier.matchParentSize()) {
+                    Spacer(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color.Transparent, scheme.primary, Color.Transparent)
+                                ),
+                                JarvisShapes.pill
+                            )
+                    )
+                }
+            }
+            }
         }
     }
 }

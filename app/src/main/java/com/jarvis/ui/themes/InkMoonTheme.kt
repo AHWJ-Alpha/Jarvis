@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -54,6 +55,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
@@ -63,7 +65,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -108,10 +116,12 @@ import com.jarvis.ui.theme.ThemePalette
 import com.jarvis.ui.theme.WorkspaceFileView
 import com.jarvis.ui.theme.WorkspaceUiContext
 import com.jarvis.ui.tokens.JarvisContrast
+import com.jarvis.ui.tokens.JarvisGlass
 import com.jarvis.ui.tokens.JarvisShapes
 import com.jarvis.ui.tokens.JarvisSize
 import com.jarvis.ui.tokens.JarvisSpacing
 import com.jarvis.ui.tokens.JarvisType
+import kotlinx.coroutines.flow.first
 
 /** 卷轴横幅高度与空态最小高度，都是图形尺寸而非间距。 */
 private val BannerHeight = 220.dp
@@ -130,32 +140,44 @@ private val ModeLabels = listOf("跟随系统", "浅色", "深色")
 /**
  * 亮色：宣纸画廊。22 个必填槽位逐项给定，不做任何明暗推导；
  * 额外补 primaryContainer / onPrimaryContainer 两个可选槽位，选中 chip 才有可读的底与字。
+ *
+ * 冷调微调（背景更紫灰 #EFEADB→#EAE8E0、描边更冷）自算，括号内为改前旧值：
+ * borderSubtle/surface 1.69:1（1.78，落浅色带 1.5~2.0）、ΔL*(surface,background) 4.96（4.92）、
+ * onSurface/surface 14.73:1（15.00）、onSurfaceVariant/surface 5.92:1（6.17）、
+ * onPrimary/primary 10.96:1（10.96，未动）。
  */
 private val XuanPaperPalette = ThemePalette(
     primary = Color(0xFF33363A), onPrimary = Color(0xFFF7F3E9),
     secondary = Color(0xFF5C5A54), onSecondary = Color(0xFFF7F3E9),
-    background = Color(0xFFEFEADB), onBackground = Color(0xFF23221F),
-    surface = Color(0xFFFBF8F1), onSurface = Color(0xFF23221F),
-    surfaceContainerLow = Color(0xFFEDE8DC), surfaceContainer = Color(0xFFE7E1D3),
-    surfaceContainerHigh = Color(0xFFDED7C7), onSurfaceVariant = Color(0xFF625D53),
-    outline = Color(0xFFB0A692), borderSubtle = Color(0xFFC5BCA8),
-    divider = Color(0xFFDCD5C6), error = Color(0xFF96382C),
+    background = Color(0xFFEAE8E0), onBackground = Color(0xFF23221F),
+    surface = Color(0xFFF8F6F1), onSurface = Color(0xFF23221F),
+    surfaceContainerLow = Color(0xFFE9E7DF), surfaceContainer = Color(0xFFE3E1D8),
+    surfaceContainerHigh = Color(0xFFDAD8CE), onSurfaceVariant = Color(0xFF615F58),
+    outline = Color(0xFFA6A49B), borderSubtle = Color(0xFFC2C0B4),
+    divider = Color(0xFFD8D6CC), error = Color(0xFF96382C),
     onError = Color(0xFFFDF2EE), errorContainer = Color(0xFFF0DCD5),
     onErrorContainer = Color(0xFF5B1F16), scrim = Color(0xFF1E1C18),
     accentSoft = Color(0xFFE3DAC7), glow = Color(0xFFC9BFA8),
     primaryContainer = Color(0xFFDCD3BE), onPrimaryContainer = Color(0xFF2A2C30)
 )
 
-/** 暗色：夜色山月。宣纸变墨纸，墨线换月银；层次仍靠底色明度差与发丝线，不加第二套卡片。 */
+/**
+ * 暗色：夜色山月。宣纸变墨纸，墨线换月银；层次仍靠底色明度差与发丝线，不加第二套卡片。
+ *
+ * 冷调微调（背景更紫灰 #0F1013→#121119、描边更冷）自算，括号内为改前旧值：
+ * borderSubtle/surface 1.67:1（1.58，已回到 ThemePalette 深色带 1.6~2.2）、
+ * ΔL*(surface,background) 4.33（4.67，仍 ≥2.5）、onSurface/surface 14.21:1（14.32）、
+ * onSurfaceVariant/surface 7.07:1（7.13）、onPrimary/primary 11.40:1（11.40，未动）。
+ */
 private val InkPaperPalette = ThemePalette(
     primary = Color(0xFFD8D2C2), onPrimary = Color(0xFF1A1B1F),
     secondary = Color(0xFF9A968B), onSecondary = Color(0xFF14151A),
-    background = Color(0xFF0F1013), onBackground = Color(0xFFE8E4D9),
-    surface = Color(0xFF191A1F), onSurface = Color(0xFFEDE9DE),
-    surfaceContainerLow = Color(0xFF202126), surfaceContainer = Color(0xFF26272D),
-    surfaceContainerHigh = Color(0xFF2E2F36), onSurfaceVariant = Color(0xFFA9A69B),
-    outline = Color(0xFF5A5A52), borderSubtle = Color(0xFF3B3C43),
-    divider = Color(0xFF2B2C32), error = Color(0xFFC87A6B),
+    background = Color(0xFF121119), onBackground = Color(0xFFE8E4D9),
+    surface = Color(0xFF1B1A23), onSurface = Color(0xFFEDE9DE),
+    surfaceContainerLow = Color(0xFF22212B), surfaceContainer = Color(0xFF282633),
+    surfaceContainerHigh = Color(0xFF312F3C), onSurfaceVariant = Color(0xFFA9A69B),
+    outline = Color(0xFF575462), borderSubtle = Color(0xFF413F4C),
+    divider = Color(0xFF2E2C38), error = Color(0xFFC87A6B),
     onError = Color(0xFF1C0F0B), errorContainer = Color(0xFF3A211B),
     onErrorContainer = Color(0xFFF0CFC6), scrim = Color(0xFF000000),
     accentSoft = Color(0xFF2B2C31), glow = Color(0xFF6E6A5E),
@@ -368,6 +390,91 @@ internal object InkMoonTheme : JarvisThemeModule {
         if (labels.isEmpty()) return
         Column(Modifier.fillMaxWidth().padding(vertical = JarvisSpacing.space2)) {
             JarvisChipRow(labels, selectedIndex.coerceAtLeast(0), onSelect)
+        }
+    }
+
+    /**
+     * 主题 chip 行的纯视觉换肤（仅主题行使用，其余芯片行仍走 [Chips]）：
+     * 玻璃卡质感（0.90 低透明表面 + 1dp 白 6% 内描边，取自 JarvisGlass）+ 选中 chip 底部主色光条。
+     * chip 高度、滚动进位、Role.RadioButton + selected 语义与 onClick 全部沿用 JarvisChipRow 原样，只换视觉。
+     */
+    @Composable
+    private fun ThemeChips(labels: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit) {
+        if (labels.isEmpty()) return
+        // 与 Chips→JarvisChipRow 的入参口径一致：越界/未命中一律按 0 处理，选中态语义不变。
+        val sel = selectedIndex.coerceAtLeast(0)
+        val scrollState = rememberScrollState()
+        val chipPositions = remember { mutableStateMapOf<Int, Pair<Int, Int>>() }
+        val edgeMargin = with(LocalDensity.current) { JarvisSpacing.space3.roundToPx() }
+        LaunchedEffect(sel, labels.size) {
+            val target = sel.coerceIn(0, labels.lastIndex)
+            val (chipStart, chipWidth) = snapshotFlow { chipPositions[target] }.first { it != null }!!
+            val visibleStart = scrollState.value
+            val visibleEnd = visibleStart + scrollState.viewportSize
+            if (chipStart < visibleStart || chipStart + chipWidth > visibleEnd) {
+                scrollState.animateScrollTo((chipStart - edgeMargin).coerceIn(0, scrollState.maxValue))
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = JarvisSpacing.space2)
+                .clip(JarvisShapes.lg)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = JarvisGlass.SurfaceAlpha))
+                .border(JarvisGlass.InnerStrokeWidth * 2, JarvisGlass.InnerStrokeColor, JarvisShapes.lg)
+                .padding(horizontal = JarvisSpacing.space3, vertical = JarvisSpacing.space2)
+                .horizontalScroll(scrollState),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space3)
+        ) {
+            labels.forEachIndexed { index, label ->
+                val isSelected = index == sel
+                Box {
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onSelect(index) },
+                        border = null,
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        label = { Text(text = label, style = MaterialTheme.typography.labelLarge, maxLines = 1) },
+                        modifier = Modifier
+                            .heightIn(min = JarvisSize.chipHeight)
+                            .onGloballyPositioned { coordinates ->
+                                val next = coordinates.positionInParent().x.toInt() to coordinates.size.width
+                                if (chipPositions[index] != next) chipPositions[index] = next
+                            }
+                            .semantics {
+                                selected = isSelected
+                                role = Role.RadioButton
+                            }
+                    )
+                    if (isSelected) {
+                        Box(Modifier.matchParentSize()) {
+                            Spacer(
+                                Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                Color.Transparent,
+                                                MaterialTheme.colorScheme.primary,
+                                                Color.Transparent
+                                            )
+                                        ),
+                                        JarvisShapes.pill
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
     @Composable
@@ -1053,7 +1160,7 @@ internal object InkMoonTheme : JarvisThemeModule {
             GallerySection("风格与外观")
             Meta((currentTheme?.story ?: state.theme.story) + " · " + (currentTheme?.description ?: state.theme.description))
             Spacer(Modifier.height(JarvisSpacing.rowGap))
-            Chips(themes.map { it.label }, themes.indexOfFirst { it.id == state.themeId }) { cb.onThemeChangeById(themes[it].id) }
+            ThemeChips(themes.map { it.label }, themes.indexOfFirst { it.id == state.themeId }) { cb.onThemeChangeById(themes[it].id) }
             Spacer(Modifier.height(JarvisSpacing.rowGap))
             Meta("明暗 · 此刻渲染" + if (state.effectiveMode == ThemeMode.DARK) "墨纸（夜色山月）" else "宣纸（画廊）")
             Spacer(Modifier.height(JarvisSpacing.space2))

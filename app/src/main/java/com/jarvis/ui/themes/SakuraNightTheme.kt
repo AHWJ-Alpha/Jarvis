@@ -2,6 +2,7 @@ package com.jarvis.ui.themes
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -18,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -47,67 +49,69 @@ import kotlinx.coroutines.flow.first
 /**
  * 樱夜校园的两套手写色板（22 个必填字段全给，另补 primaryContainer/onPrimaryContainer）。
  *
- * 本次自算的数值（脚本见交接报告）：
- *  - 暗色：borderSubtle/surface 1.73 · ΔL*(surface,background) 8.70 · onSurface/surface 13.89 ·
- *    onSurfaceVariant/surface 8.64 · onPrimary/primary 8.49。
- *  - 亮色：borderSubtle/surface 1.60 · ΔL*(surface,background) 5.42 · onSurface/surface 13.76 ·
- *    onSurfaceVariant/surface 6.62 · onPrimary/primary 5.81。
+ * 冷调降饱和改色后的自算数值（脚本随交接报告；括号内为改前旧值）：
+ *  - 暗色：borderSubtle/surface 1.79（1.73） · ΔL*(surface,background) 9.07（8.70） ·
+ *    onSurface/surface 13.64（13.89） · onSurfaceVariant/surface 8.53（8.64） ·
+ *    onPrimary/primary 9.01（8.49）。
+ *  - 亮色：borderSubtle/surface 1.52（1.60，仍落浅色带 1.5~2.0） ·
+ *    ΔL*(surface,background) 3.46（5.42，仍 ≥3.0） · onSurface/surface 12.69（13.76） ·
+ *    onSurfaceVariant/surface 5.45（6.62） · onPrimary/primary 5.60（5.81）。
  */
 
-/** 樱夜：身份底色，夜校灯影下的樱粉。也是 palette 的兼容回落目标。 */
+/** 樱夜：身份底色，冷调降饱和后的灰粉（#F2A2B8→#D8B7BC，背景转冷紫灰 #0D0D15）。兼容回落目标。 */
 private val SakuraDark = ThemePalette(
-    primary = Color(0xFFF2A2B8),
-    onPrimary = Color(0xFF3A0D1B),
-    secondary = Color(0xFFE7BCD0),
-    onSecondary = Color(0xFF2C1018),
-    background = Color(0xFF0D0A10),
-    onBackground = Color(0xFFF3E9EE),
-    surface = Color(0xFF241C2A),
-    onSurface = Color(0xFFF3E9EE),
-    surfaceContainerLow = Color(0xFF1A1520),
-    surfaceContainer = Color(0xFF2C2333),
-    surfaceContainerHigh = Color(0xFF3E3344),
-    onSurfaceVariant = Color(0xFFCBB6C2),
-    outline = Color(0xFF5E4F65),
-    borderSubtle = Color(0xFF4E4155),
-    divider = Color(0xFF2F2536),
+    primary = Color(0xFFD8B7BC),
+    onPrimary = Color(0xFF33151E),
+    secondary = Color(0xFFC7B2BE),
+    onSecondary = Color(0xFF24141C),
+    background = Color(0xFF0D0D15),
+    onBackground = Color(0xFFF0EBF2),
+    surface = Color(0xFF241F2E),
+    onSurface = Color(0xFFF0EBF2),
+    surfaceContainerLow = Color(0xFF191826),
+    surfaceContainer = Color(0xFF2B2738),
+    surfaceContainerHigh = Color(0xFF3D384C),
+    onSurfaceVariant = Color(0xFFC3BAC8),
+    outline = Color(0xFF5C5670),
+    borderSubtle = Color(0xFF4B4660),
+    divider = Color(0xFF2D2A3B),
     error = Color(0xFFFF8F9C),
     onError = Color(0xFF3B060D),
     errorContainer = Color(0xFF4C1420),
     onErrorContainer = Color(0xFFFFD9DE),
     scrim = Color(0xFF000000),
-    accentSoft = Color(0xFF3A2331),
-    glow = Color(0xFFF7C3D2),
-    primaryContainer = Color(0xFF3D2233),
-    onPrimaryContainer = Color(0xFFF9CBD9)
+    accentSoft = Color(0xFF3C3444),
+    glow = Color(0xFFE8CED4),
+    primaryContainer = Color(0xFF44343F),
+    onPrimaryContainer = Color(0xFFEFD3DB)
 )
 
-/** 白天校园：日光把樱粉冲淡成奶白纸面，深玫粉承担行动色。 */
+/** 白天校园：冷雾紫灰纸面（#FFF8FA→#F4F3F9），灰玫粉（#B03A5F→#8A5A6A）承担行动色。 */
 private val SakuraLight = ThemePalette(
-    primary = Color(0xFFB03A5F),
+    primary = Color(0xFF8A5A6A),
     onPrimary = Color(0xFFFFFFFF),
-    secondary = Color(0xFF8C4A63),
+    secondary = Color(0xFF745C6B),
     onSecondary = Color(0xFFFFFFFF),
-    background = Color(0xFFFFF8FA),
-    onBackground = Color(0xFF2A1620),
-    surface = Color(0xFFF6E6EE),
-    onSurface = Color(0xFF331521),
-    surfaceContainerLow = Color(0xFFFDF2F6),
-    surfaceContainer = Color(0xFFF0DCE6),
-    surfaceContainerHigh = Color(0xFFE4C7D6),
-    onSurfaceVariant = Color(0xFF6B4657),
-    outline = Color(0xFF9E7286),
-    borderSubtle = Color(0xFFD2B2C2),
-    divider = Color(0xFFE2C9D6),
+    background = Color(0xFFF4F3F9),
+    onBackground = Color(0xFF2C1E28),
+    surface = Color(0xFFEDE8F1),
+    onSurface = Color(0xFF31202B),
+    surfaceContainerLow = Color(0xFFF7F5FA),
+    surfaceContainer = Color(0xFFE7E1ED),
+    surfaceContainerHigh = Color(0xFFDBD2E4),
+    onSurfaceVariant = Color(0xFF625A6B),
+    outline = Color(0xFF8F8598),
+    borderSubtle = Color(0xFFC6BCCB),
+    divider = Color(0xFFD9D1E0),
     error = Color(0xFFB3261E),
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFFBD9DC),
     onErrorContainer = Color(0xFF5C1108),
     scrim = Color(0xFF000000),
-    accentSoft = Color(0xFFFBE4EC),
-    glow = Color(0xFFC8668A),
-    primaryContainer = Color(0xFFFCE3ED),
-    onPrimaryContainer = Color(0xFF6B1636)
+    accentSoft = Color(0xFFEFEAF5),
+    glow = Color(0xFFA8748C),
+    primaryContainer = Color(0xFFF0EAF4),
+    onPrimaryContainer = Color(0xFF5C3A4E)
 )
 
 /** 设置页的明暗三档，顺序与 [ThemeModeOverride] 的语义一一对应。 */
@@ -536,7 +540,7 @@ internal class SakuraNightTheme : JarvisThemeModule {
                         trailing = { StatusBadge(current?.label ?: state.theme.label, BadgeTone.ACTIVE) })
                     SakuraChipRow(state.themeOptions.map { it.label },
                         state.themeOptions.indexOfFirst { it.id == state.themeId },
-                        { cb.onThemeChangeById(state.themeOptions[it].id) })
+                        { cb.onThemeChangeById(state.themeOptions[it].id) }, glassStyle = true)
                     JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space2))
                     // 明暗偏好：三档直接给三枚图标（跟随/浅/深），当前档用主色，不再占一行文字 chip。
                     Row(Modifier.fillMaxWidth().heightIn(min = JarvisSize.denseRowHeight),
@@ -840,9 +844,13 @@ private fun SakuraHeader(
     }
 }
 
-/** chip 行：视觉高 40dp（JarvisSize.chipHeight），M3 交互尺寸层保证触达仍 ≥ 44dp；选中只靠实心底色，无描边。 */
+/**
+ * chip 行：视觉高 40dp（JarvisSize.chipHeight），M3 交互尺寸层保证触达仍 ≥ 44dp；选中只靠实心底色，无描边。
+ * glassStyle=true 为纯视觉换肤（仅主题行开启）：玻璃卡质感（0.90 低透明表面 + 1dp 白 6% 内描边，
+ * 取自 JarvisGlass）+ 选中 chip 底部主色光条；尺寸、滚动、onClick 与语义一律原样。
+ */
 @Composable
-private fun SakuraChipRow(items: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit) {
+private fun SakuraChipRow(items: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit, glassStyle: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
     val scrollState = rememberScrollState()
     val positions = remember { mutableStateMapOf<Int, Pair<Int, Int>>() }
@@ -857,12 +865,22 @@ private fun SakuraChipRow(items: List<String>, selectedIndex: Int, onSelect: (In
             scrollState.animateScrollTo((start - edgeMargin).coerceIn(0, scrollState.maxValue))
         }
     }
+    val rowChrome = if (glassStyle) {
+        Modifier
+            .clip(JarvisShapes.lg)
+            .background(scheme.surface.copy(alpha = JarvisGlass.SurfaceAlpha))
+            .border(JarvisGlass.InnerStrokeWidth * 2, JarvisGlass.InnerStrokeColor, JarvisShapes.lg)
+            .padding(horizontal = JarvisSpacing.space3, vertical = JarvisSpacing.space2)
+    } else {
+        Modifier.padding(vertical = JarvisSpacing.space2)
+    }
     Row(
-        Modifier.fillMaxWidth().padding(vertical = JarvisSpacing.space2).horizontalScroll(scrollState),
+        Modifier.fillMaxWidth().then(rowChrome).horizontalScroll(scrollState),
         horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space2),
         verticalAlignment = Alignment.CenterVertically
     ) {
         items.forEachIndexed { index, label ->
+            Box {
             FilterChip(
                 selected = index == selectedIndex,
                 onClick = { onSelect(index) },
@@ -881,6 +899,24 @@ private fun SakuraChipRow(items: List<String>, selectedIndex: Int, onSelect: (In
                         if (positions[index] != next) positions[index] = next
                     }
             )
+            if (glassStyle && index == selectedIndex) {
+                Box(Modifier.matchParentSize()) {
+                    Spacer(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color.Transparent, scheme.primary, Color.Transparent)
+                                ),
+                                JarvisShapes.pill
+                            )
+                    )
+                }
+            }
+            }
         }
     }
 }
