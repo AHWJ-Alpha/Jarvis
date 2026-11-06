@@ -136,6 +136,18 @@ THEMES = [
                  "no repeating shapes, even tone",
          texture_prefix=TEXTURE_PREFIX_LIGHT, texture_negative=TEXTURE_NEGATIVE_LIGHT,
          texture_grain="procedural"),
+    dict(id="mist_night", label="雾夜缠影", dark=True,
+         palette=("#0D1620", "#353E58", "#C9C2D2"), seed=BASE_SEED + 60,
+         banner="misty bedroom at night, an adult woman in a loose fog-blue silk shirt turning to "
+                "glance back over her shoulder under a warm bedside lamp on the right side of the "
+                "frame, sheer curtain drifting near her, cold fog-blue and lavender night tones, "
+                "the left half is plain empty darkness with no detail, quiet languid mood",
+         avatar="close-up portrait of one young adult anime woman with long dark hair in a loose "
+                "pale silk shirt, a slow languid glance back at the viewer, cool mist-blue night "
+                "light with a warm lamp glow behind her, faint drifting haze",
+         texture="dark teal blue grain noise texture, fine film grain, faint mist shimmer, "
+                 "very subtle grain",
+         no_native_tiling=True),
 ]
 
 

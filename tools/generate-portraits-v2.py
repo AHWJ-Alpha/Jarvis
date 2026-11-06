@@ -253,6 +253,30 @@ CHARACTERS = {
         thumb="head and shoulders of the same adult woman in flat paper-cut style, face centred and "
               "large, neutral composed expression, thin outlines, plain off-white background",
     ),
+    "mist_night": dict(
+        mood="misty night, loose silk shirt, languid sidelong glance",
+        room="an adult woman with long dark hair in a loose fog-blue silk shirt buttoned up with "
+             "opaque long sleeves, she stands low in the frame leaning lazily against a windowsill "
+             "and turns back to glance at the viewer over her shoulder, a slow heavy-lidded gaze, "
+             "lamplight catching her hair and the soft line of her neck, cool mist-blue and "
+             "lavender night tones with sheer curtains and drifting haze behind her",
+        header="the same adult woman with long dark hair in a loose fog-blue silk shirt leaning "
+               "against a tall window on the right side of the frame, medium shot from the waist up, "
+               "half turned toward the viewer with a slow lingering look, warm lamp rim light along "
+               "her cheek and hair, sheer curtain drifting, cool mist-blue night with faint fog "
+               "filling the quiet left side",
+        scene_a="the same adult woman sitting on the edge of a bed in a dim misty bedroom, one hand "
+                "resting behind her, body half turned as she looks back at the viewer with a quiet "
+                "inviting gaze, loose fog-blue silk shirt with long opaque sleeves buttoned to the "
+                "collar, warm bedside lamp glow against cool blue window light, drifting haze",
+        scene_b="close-up of the same adult woman's face half turned toward the viewer, long dark "
+                "hair falling across her cheek, a slow languid heavy-lidded gaze, the collar of her "
+                "loose fog-blue silk shirt framing her neck, warm lamp bokeh against a cool "
+                "mist-blue night",
+        thumb="head and shoulders of the same adult woman, face centred and large, long dark hair "
+              "with lamplight along it, a calm knowing half smile, loose fog-blue silk shirt collar "
+              "buttoned up, plain deep teal-blue background",
+    ),
 }
 
 

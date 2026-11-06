@@ -1,5 +1,5 @@
-# Lists the v2 theme assets with real WebP dimensions and size in KB: 18 base assets
-# (banner/avatar/texture) plus 25 character illustrations (5 kinds x 5 live themes).
+# Lists the v2 theme assets with real WebP dimensions and size in KB: 21 base assets
+# (banner/avatar/texture) plus 30 character illustrations (5 kinds x 6 live themes).
 # Dimensions are decoded by Pillow via the WebUI runtime (the system Python has no Pillow);
 # the PowerShell bit-shift path was unreliable, so the decoder lives in Python.
 $py = 'D:\sd-webui-aki(1)\sd-webui-aki-v4.11.1-cu128\python\python.exe'
@@ -7,7 +7,8 @@ $code = @'
 from pathlib import Path
 from PIL import Image
 root = Path(r"<ROOT>")
-ids = ["deep_night", "sakura_night", "neon_cyber", "morning_bento", "ink_moon", "paper_minimal"]
+ids = ["deep_night", "sakura_night", "neon_cyber", "morning_bento", "ink_moon", "paper_minimal",
+       "mist_night"]
 budget = {"banner": 220.0, "avatar": 80.0, "texture": 120.0,
           "portrait_room": 260.0, "portrait_header": 220.0, "scene_a": 260.0,
           "scene_b": 260.0, "thumb": 80.0}
@@ -40,7 +41,8 @@ root = Path(r"<ROOT>")
 print("texture metrics (delivered WebP): contrast = stddev/255, black = share of L<64")
 print("%-14s %-6s %-6s %-6s %-8s %-6s %-8s %s" % (
     "theme", "KB", "mean", "stddev", "contrast%", "black%", "seam_lr", "seam_tb/baseline"))
-for tid in ["deep_night", "sakura_night", "neon_cyber", "morning_bento", "ink_moon", "paper_minimal"]:
+for tid in ["deep_night", "sakura_night", "neon_cyber", "morning_bento", "ink_moon",
+             "paper_minimal", "mist_night"]:
     p = root / ("theme_%s_texture.webp" % tid)
     im = Image.open(p).convert("RGB")
     w, h = im.size

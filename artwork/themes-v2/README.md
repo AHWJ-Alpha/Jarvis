@@ -33,6 +33,7 @@ PY="D:\sd-webui-aki(1)\sd-webui-aki-v4.11.1-cu128\python\python.exe"
 ```
 cd D:/sd-webui-aki(1)/sd-webui-aki-v4.11.1-cu128
 HF_ENDPOINT=https://hf-mirror.com HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
+no_proxy=hf-mirror.com,huggingface.co NO_PROXY=hf-mirror.com,huggingface.co \
   ./python/python.exe -u launch.py --api --port 7861 \
   --skip-install --skip-python-version-check --opt-sdp-attention --medvram-sdxl
 ```
@@ -53,6 +54,11 @@ curl -s -X POST -H "Content-Type: application/json" \
 2. **CLIP tokenizer 缺失 + 过期 HF token**：报 `OSError: Can't load tokenizer for 'openai/clip-vit-large-patch14'`。
    本机 `~/.cache/huggingface` 里存有**过期 OAuth token**，会以 `401 OAuth token has expired` 覆盖匿名请求，
    所以要 `HF_HUB_DISABLE_IMPLICIT_TOKEN=1`；huggingface.co 直连超时，改用 `HF_ENDPOINT=https://hf-mirror.com`。
+   **2026-11 更新：根因还包括 Windows 注册表代理**——系统代理 `127.0.0.1:7890`（`ProxyEnable=1`）会被 Python 的
+   `urllib.getproxies()` 读出，requests 把 hf-mirror.com 的 HEAD 交给该代理，代理返回 308 重定向回不可达的
+   huggingface.co，`huggingface_hub` 抛 `FileMetadataError("Distant resource does not seem to be on huggingface.co")`；
+   curl 不读注册表代理所以能通（这就是"curl 能下、Python 不能下"的原因）。修复 = 启动环境追加
+   `no_proxy=hf-mirror.com,huggingface.co NO_PROXY=hf-mirror.com,huggingface.co`（已加入上方启动命令）。
 3. **注意力退化成 Doggettx**：没有 xformers 时上一版会选到 Doggettx，单张图 ETA 到 3041s。加 `--opt-sdp-attention` 后
    24 步采样只要 ~51s。日志里必须看到 `Applying attention optimization: sdp`。
 4. **VAE 解码在 8GB 卡上换页**：采样结束后进度条停住不动、GPU 100% 但十分钟不返回。未优化时显存静态占用就 7680/8152MiB，

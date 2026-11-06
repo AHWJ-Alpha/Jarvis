@@ -1949,9 +1949,417 @@
         }
       },
       "content_rating": "suggestive-non-explicit"
+    },
+    {
+      "id": "mist_night",
+      "label": "雾夜缠影",
+      "dark": true,
+      "palette": [
+        "#0D1620",
+        "#353E58",
+        "#C9C2D2"
+      ],
+      "base_seed": 270661,
+      "images": {
+        "banner": {
+          "prompt": "masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, ultra wide anime banner composition, the whole subject sits inside the right third of the frame, the left half stays calm and almost empty, clean quiet negative space, no text, misty bedroom at night, an adult woman in a loose fog-blue silk shirt turning to glance back over her shoulder under a warm bedside lamp on the right side of the frame, sheer curtain drifting near her, cold fog-blue and lavender night tones, the left half is plain empty darkness with no detail, quiet languid mood",
+          "negative_prompt": "text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, low quality, blurry, bad anatomy, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, cluttered left side",
+          "seed": 270867,
+          "gen_size": [
+            1536,
+            640
+          ],
+          "request": {
+            "steps": 24,
+            "cfg_scale": 6.0,
+            "sampler_name": "DPM++ 2M",
+            "scheduler": "Karras"
+          },
+          "tiling": null,
+          "attempts": 1,
+          "source_black_pct": null,
+          "source_stddev": null,
+          "size": [
+            1536,
+            640
+          ],
+          "source": "artwork\\themes-v2\\mist_night\\banner.png",
+          "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_banner.webp",
+          "bytes": 20334,
+          "webp_quality": 82,
+          "saliency_centroid": 0.538,
+          "flipped_for_right_bias": false,
+          "style_generation": "v2"
+        },
+        "avatar": {
+          "prompt": "masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, close-up portrait of one young adult anime woman with long dark hair in a loose pale silk shirt, a slow languid glance back at the viewer, cool mist-blue night light with a warm lamp glow behind her, faint drifting haze, centred head and shoulders, clean readable silhouette",
+          "negative_prompt": "text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, low quality, blurry, bad anatomy, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, cluttered left side",
+          "seed": 270667,
+          "gen_size": [
+            768,
+            768
+          ],
+          "request": {
+            "steps": 24,
+            "cfg_scale": 6.0,
+            "sampler_name": "DPM++ 2M",
+            "scheduler": "Karras"
+          },
+          "tiling": null,
+          "attempts": 1,
+          "source_black_pct": null,
+          "source_stddev": null,
+          "size": [
+            512,
+            512
+          ],
+          "source": "artwork\\themes-v2\\mist_night\\avatar.png",
+          "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_avatar.webp",
+          "bytes": 12572,
+          "webp_quality": 85,
+          "style_generation": "v2"
+        },
+        "texture": {
+          "prompt": "dark teal blue grain noise texture, fine film grain, faint mist shimmer, very subtle grain, flat seamless texture tile, even flat lighting, no objects, no text, uniform pattern",
+          "negative_prompt": "text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, low quality, blurry, bad anatomy, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, cluttered left side",
+          "seed": 270767,
+          "gen_size": [
+            768,
+            768
+          ],
+          "request": {
+            "steps": 24,
+            "cfg_scale": 6.0,
+            "sampler_name": "DPM++ 2M",
+            "scheduler": "Karras"
+          },
+          "tiling": "mirror-wrap",
+          "attempts": 2,
+          "source_black_pct": 99.07,
+          "source_stddev": 8.1,
+          "size": [
+            512,
+            512
+          ],
+          "source": "artwork\\themes-v2\\mist_night\\texture.png",
+          "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_texture.webp",
+          "bytes": 19982,
+          "webp_quality": 78,
+          "seam_max": 0.0,
+          "qa": {
+            "gray_mean": 58.4,
+            "gray_stddev": 8.75,
+            "contrast_pct": 3.43,
+            "black_pct": 69.51,
+            "p1": 40,
+            "p5": 45,
+            "saturated_pct": 0.0
+          },
+          "grain": "sdxl",
+          "style_generation": "v2"
+        },
+        "portrait_room": {
+          "prompt": "masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, fully clothed in opaque fabric that covers the shoulders and chest, tasteful provocative mood without exposure, vertical anime character illustration for a phone UI empty state, medium shot from the waist up, the character stands low in the frame with generous empty headroom above her head, her head starts below the top third line, the top third of the canvas is calm nearly empty background reserved for interface text, camera at eye level, shallow depth of field, no text, an adult woman with long dark hair in a loose fog-blue silk shirt buttoned up with opaque long sleeves, she stands low in the frame leaning lazily against a windowsill and turns back to glance at the viewer over her shoulder, a slow heavy-lidded gaze, lamplight catching her hair and the soft line of her neck, cool mist-blue and lavender night tones with sheer curtains and drifting haze behind her",
+          "negative_prompt": "text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, low quality, blurry, bad anatomy, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, cluttered left side, nude, nudity, nsfw, explicit, topless, nipples, areola, exposed breasts, exposed chest, see-through fabric, transparent clothing, wet see-through shirt, lingerie only, exposed underwear, panties visible, cameltoe, crotch focus, spread legs, sexual pose, sexual act, suggestive object close-up, torn clothes, ripped uniform, clothes pulled open, bare shoulders, off-shoulder clothing, deep neckline, plunging neckline, bare chest, childlike face, oversized head, big round eyes, cute baby face, small chin, child, loli, underage, minor, teen body, kid, small child, toddler proportions, baby face, chibi, close-up, tight crop, cropped head, head touching the top edge, face fills the frame, no headroom, zoomed in",
+          "seed": 271366,
+          "gen_size": [
+            768,
+            1024
+          ],
+          "seconds": 31.7,
+          "request": {
+            "steps": 24,
+            "cfg_scale": 6.0,
+            "sampler_name": "DPM++ 2M",
+            "scheduler": "Karras"
+          },
+          "content_rating": "suggestive-non-explicit",
+          "character": "an adult woman with long dark hair in a loose fog-blue silk shirt buttoned up with opaque long sleeves, she stands low in the frame leaning lazily against a windowsill and turns back to glance at the viewer over her shoulder, a slow heavy-lidded gaze, lamplight catching her hair and the soft line of her neck, cool mist-blue and lavender night tones with sheer curtains and drifting haze behind her",
+          "note": "reused existing source portrait_room.png",
+          "size": [
+            768,
+            1024
+          ],
+          "source": "artwork\\themes-v2\\mist_night\\portrait_room.png",
+          "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_portrait_room.webp",
+          "bytes": 38612,
+          "webp_quality": 84,
+          "ui_budget": {
+            "usage": "conversation empty state, one of three rotating illustrations",
+            "rotation_group": [
+              "portrait_room",
+              "scene_a",
+              "scene_b"
+            ],
+            "rotation_rule": "never repeat the same illustration twice inside one session",
+            "max_height_dp": 200,
+            "width": "fillMaxWidth",
+            "max_height_dp_note": "height is capped at 200dp; aspect 3:4 means the WebP is scaled, never cropped",
+            "placement": "inside the scrolling content flow",
+            "forbidden": [
+              "overlay on top of content",
+              "full-screen background"
+            ]
+          },
+          "style_generation": "v2",
+          "qa": {
+            "region": {
+              "mean": 26.6,
+              "stddev": 3.2
+            },
+            "text_band": {
+              "mean": 24.9,
+              "stddev": 2.5
+            },
+            "width": 768,
+            "height": 1024,
+            "layout": "headroom-extend",
+            "quiet_max_stddev": 16.0,
+            "text_band_ok": true,
+            "text_band_verdict": "measured",
+            "boundary": "pending visual review"
+          }
+        },
+        "portrait_header": {
+          "prompt": "masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, fully clothed in opaque fabric that covers the shoulders and chest, tasteful provocative mood without exposure, ultra wide anime character banner, the whole character sits inside the right third of the frame, the left two thirds is calm almost empty background reserved for a title, clean quiet negative space, no text, the same adult woman with long dark hair in a loose fog-blue silk shirt leaning against a tall window on the right side of the frame, medium shot from the waist up, half turned toward the viewer with a slow lingering look, warm lamp rim light along her cheek and hair, sheer curtain drifting, cool mist-blue night with faint fog filling the quiet left side",
+          "negative_prompt": "text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, low quality, blurry, bad anatomy, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, cluttered left side, nude, nudity, nsfw, explicit, topless, nipples, areola, exposed breasts, exposed chest, see-through fabric, transparent clothing, wet see-through shirt, lingerie only, exposed underwear, panties visible, cameltoe, crotch focus, spread legs, sexual pose, sexual act, suggestive object close-up, torn clothes, ripped uniform, clothes pulled open, bare shoulders, off-shoulder clothing, deep neckline, plunging neckline, bare chest, childlike face, oversized head, big round eyes, cute baby face, small chin, child, loli, underage, minor, teen body, kid, small child, toddler proportions, baby face, chibi",
+          "seed": 271706,
+          "gen_size": [
+            1536,
+            640
+          ],
+          "seconds": 112.8,
+          "request": {
+            "steps": 24,
+            "cfg_scale": 6.0,
+            "sampler_name": "DPM++ 2M",
+            "scheduler": "Karras"
+          },
+          "content_rating": "suggestive-non-explicit",
+          "character": "the same adult woman with long dark hair in a loose fog-blue silk shirt leaning against a tall window on the right side of the frame, medium shot from the waist up, half turned toward the viewer with a slow lingering look, warm lamp rim light along her cheek and hair, sheer curtain drifting, cool mist-blue night with faint fog filling the quiet left side",
+          "note": "reused existing source portrait_header.png",
+          "size": [
+            1536,
+            640
+          ],
+          "source": "artwork\\themes-v2\\mist_night\\portrait_header.png",
+          "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_portrait_header.webp",
+          "bytes": 12784,
+          "webp_quality": 82,
+          "ui_budget": {
+            "usage": "settings header illustration",
+            "max_height_dp": 140,
+            "width": "fillMaxWidth",
+            "placement": "below the title row, never behind it",
+            "forbidden": [
+              "covering the title text",
+              "full-screen background"
+            ]
+          },
+          "style_generation": "v2",
+          "qa": {
+            "region": {
+              "mean": 33.6,
+              "stddev": 6.6
+            },
+            "text_band": {
+              "mean": 32.0,
+              "stddev": 6.8
+            },
+            "width": 1536,
+            "height": 640,
+            "layout": "native",
+            "quiet_max_stddev": 16.0,
+            "text_band_ok": true,
+            "text_band_verdict": "measured",
+            "boundary": "pending visual review"
+          },
+          "subject_centroid_before": 0.611,
+          "subject_shift_px": 229,
+          "subject_centroid_after": 0.647
+        },
+        "scene_a": {
+          "prompt": "masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, fully clothed in opaque fabric that covers the shoulders and chest, tasteful provocative mood without exposure, vertical anime scene illustration for a phone UI empty state, the character seen together with her place, calm nearly empty background band across the top of the canvas, the subject sits in the lower two thirds, soft depth of field, no text, the same adult woman sitting on the edge of a bed in a dim misty bedroom, one hand resting behind her, body half turned as she looks back at the viewer with a quiet inviting gaze, loose fog-blue silk shirt with long opaque sleeves buttoned to the collar, warm bedside lamp glow against cool blue window light, drifting haze",
+          "negative_prompt": "text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, low quality, blurry, bad anatomy, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, cluttered left side, nude, nudity, nsfw, explicit, topless, nipples, areola, exposed breasts, exposed chest, see-through fabric, transparent clothing, wet see-through shirt, lingerie only, exposed underwear, panties visible, cameltoe, crotch focus, spread legs, sexual pose, sexual act, suggestive object close-up, torn clothes, ripped uniform, clothes pulled open, bare shoulders, off-shoulder clothing, deep neckline, plunging neckline, bare chest, childlike face, oversized head, big round eyes, cute baby face, small chin, child, loli, underage, minor, teen body, kid, small child, toddler proportions, baby face, chibi",
+          "seed": 271446,
+          "gen_size": [
+            768,
+            1024
+          ],
+          "seconds": 33.3,
+          "request": {
+            "steps": 24,
+            "cfg_scale": 6.0,
+            "sampler_name": "DPM++ 2M",
+            "scheduler": "Karras"
+          },
+          "content_rating": "suggestive-non-explicit",
+          "character": "the same adult woman sitting on the edge of a bed in a dim misty bedroom, one hand resting behind her, body half turned as she looks back at the viewer with a quiet inviting gaze, loose fog-blue silk shirt with long opaque sleeves buttoned to the collar, warm bedside lamp glow against cool blue window light, drifting haze",
+          "note": "reused existing source scene_a.png",
+          "size": [
+            768,
+            1024
+          ],
+          "source": "artwork\\themes-v2\\mist_night\\scene_a.png",
+          "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_scene_a.webp",
+          "bytes": 14016,
+          "webp_quality": 84,
+          "ui_budget": {
+            "usage": "conversation empty state rotation slot 1",
+            "rotation_group": [
+              "portrait_room",
+              "scene_a",
+              "scene_b"
+            ],
+            "rotation_rule": "never repeat the same illustration twice inside one session",
+            "max_height_dp": 200,
+            "width": "fillMaxWidth",
+            "placement": "inside the scrolling content flow",
+            "forbidden": [
+              "overlay on top of content",
+              "full-screen background"
+            ]
+          },
+          "style_generation": "v2",
+          "qa": {
+            "region": {
+              "mean": 39.8,
+              "stddev": 47.0
+            },
+            "text_band": {
+              "mean": 36.6,
+              "stddev": 42.7
+            },
+            "width": 768,
+            "height": 1024,
+            "layout": "headroom-extend",
+            "quiet_max_stddev": 16.0,
+            "text_band_ok": false,
+            "text_band_verdict": "measured",
+            "boundary": "pending visual review"
+          }
+        },
+        "scene_b": {
+          "prompt": "masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, fully clothed in opaque fabric that covers the shoulders and chest, tasteful provocative mood without exposure, vertical anime close-up illustration, the character's face and shoulders fill the lower two thirds of the canvas, calm empty bokeh above her head, soft depth of field, no text, close-up of the same adult woman's face half turned toward the viewer, long dark hair falling across her cheek, a slow languid heavy-lidded gaze, the collar of her loose fog-blue silk shirt framing her neck, warm lamp bokeh against a cool mist-blue night",
+          "negative_prompt": "text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, low quality, blurry, bad anatomy, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, cluttered left side, nude, nudity, nsfw, explicit, topless, nipples, areola, exposed breasts, exposed chest, see-through fabric, transparent clothing, wet see-through shirt, lingerie only, exposed underwear, panties visible, cameltoe, crotch focus, spread legs, sexual pose, sexual act, suggestive object close-up, torn clothes, ripped uniform, clothes pulled open, bare shoulders, off-shoulder clothing, deep neckline, plunging neckline, bare chest, childlike face, oversized head, big round eyes, cute baby face, small chin, child, loli, underage, minor, teen body, kid, small child, toddler proportions, baby face, chibi",
+          "seed": 271486,
+          "gen_size": [
+            768,
+            1024
+          ],
+          "seconds": 34.8,
+          "request": {
+            "steps": 24,
+            "cfg_scale": 6.0,
+            "sampler_name": "DPM++ 2M",
+            "scheduler": "Karras"
+          },
+          "content_rating": "suggestive-non-explicit",
+          "character": "close-up of the same adult woman's face half turned toward the viewer, long dark hair falling across her cheek, a slow languid heavy-lidded gaze, the collar of her loose fog-blue silk shirt framing her neck, warm lamp bokeh against a cool mist-blue night",
+          "note": "reused existing source scene_b.png",
+          "size": [
+            768,
+            1024
+          ],
+          "source": "artwork\\themes-v2\\mist_night\\scene_b.png",
+          "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_scene_b.webp",
+          "bytes": 37612,
+          "webp_quality": 84,
+          "ui_budget": {
+            "usage": "conversation empty state rotation slot 2",
+            "rotation_group": [
+              "portrait_room",
+              "scene_a",
+              "scene_b"
+            ],
+            "rotation_rule": "never repeat the same illustration twice inside one session",
+            "max_height_dp": 200,
+            "width": "fillMaxWidth",
+            "placement": "inside the scrolling content flow",
+            "forbidden": [
+              "overlay on top of content",
+              "full-screen background"
+            ]
+          },
+          "style_generation": "v2",
+          "qa": {
+            "region": {
+              "mean": 62.8,
+              "stddev": 54.0
+            },
+            "text_band": {
+              "mean": 69.6,
+              "stddev": 61.4
+            },
+            "width": 768,
+            "height": 1024,
+            "layout": "native",
+            "quiet_max_stddev": 16.0,
+            "text_band_ok": null,
+            "text_band_verdict": "not required: no overlaid text",
+            "boundary": "pending visual review"
+          }
+        },
+        "thumb": {
+          "prompt": "masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, fully clothed in opaque fabric that covers the shoulders and chest, tasteful provocative mood without exposure, square anime icon illustration, upper body from the chest up, the whole head and shoulders are fully inside the canvas with clear margin around the hair, the head is centred, plain simple background, clear readable silhouette at small sizes, no text, head and shoulders of the same adult woman, face centred and large, long dark hair with lamplight along it, a calm knowing half smile, loose fog-blue silk shirt collar buttoned up, plain deep teal-blue background",
+          "negative_prompt": "text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, low quality, blurry, bad anatomy, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, cluttered left side, nude, nudity, nsfw, explicit, topless, nipples, areola, exposed breasts, exposed chest, see-through fabric, transparent clothing, wet see-through shirt, lingerie only, exposed underwear, panties visible, cameltoe, crotch focus, spread legs, sexual pose, sexual act, suggestive object close-up, torn clothes, ripped uniform, clothes pulled open, bare shoulders, off-shoulder clothing, deep neckline, plunging neckline, bare chest, childlike face, oversized head, big round eyes, cute baby face, small chin, child, loli, underage, minor, teen body, kid, small child, toddler proportions, baby face, chibi, cropped head, forehead cut off, extreme close-up, zoomed face, half face out of frame",
+          "seed": 271526,
+          "gen_size": [
+            768,
+            768
+          ],
+          "seconds": 31.0,
+          "request": {
+            "steps": 24,
+            "cfg_scale": 6.0,
+            "sampler_name": "DPM++ 2M",
+            "scheduler": "Karras"
+          },
+          "content_rating": "suggestive-non-explicit",
+          "character": "head and shoulders of the same adult woman, face centred and large, long dark hair with lamplight along it, a calm knowing half smile, loose fog-blue silk shirt collar buttoned up, plain deep teal-blue background",
+          "note": "reused existing source thumb.png",
+          "size": [
+            512,
+            512
+          ],
+          "source": "artwork\\themes-v2\\mist_night\\thumb.png",
+          "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_thumb.webp",
+          "bytes": 14804,
+          "webp_quality": 85,
+          "ui_budget": {
+            "usage": "small icon for conversation / workspace cards",
+            "max_height_dp": 72,
+            "width": "fillMaxWidth",
+            "placement": "56-72dp square, circular or 24dp rounded corner crop, subject centred",
+            "forbidden": [
+              "large background",
+              "full-screen background"
+            ]
+          },
+          "style_generation": "v2",
+          "qa": {
+            "region": {
+              "mean": 32.4,
+              "stddev": 14.1
+            },
+            "text_band": {
+              "mean": 32.4,
+              "stddev": 14.1
+            },
+            "width": 512,
+            "height": 512,
+            "layout": "native",
+            "quiet_max_stddev": 16.0,
+            "text_band_ok": null,
+            "text_band_verdict": "not required: no overlaid text",
+            "boundary": "pending visual review"
+          }
+        }
+      },
+      "content_rating": "suggestive-non-explicit"
     }
   ],
-  "generated_at": "2026-10-28T21:44:50",
+  "generated_at": "2026-11-06T14:25:55",
   "style_note": "style_generation v1 images were rendered before the STYLE prefix gained 'Japanese animation background painting, anime key visual, cel-shaded brushwork, 2d anime art'; v2 images match the current STYLE exactly. Textures carry no STYLE prefix, so they are reproduced identically either way. The v1 set was deliberately NOT re-rendered: reviewed art was kept over metadata symmetry, so v1 prompts are records of past runs, not reproducible with --force.",
   "portrait_generator": "tools/generate-portraits-v2.py",
   "portrait_note": "Character illustration set: portrait_room / scene_a / scene_b (768x1024, conversation empty-state rotation), portrait_header (1536x640, settings header), thumb (512x512, small card icon). Every character is authored as an adult woman and the negative prompt carries an explicit no-nudity / no-minor block; content_rating 'suggestive-non-explicit' is the audited ceiling for this set.",
