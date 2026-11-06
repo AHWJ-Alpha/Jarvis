@@ -58,6 +58,21 @@ BOUNDARY_POSITIVE = (
     "face proportions, small head relative to shoulders, fully clothed in opaque fabric that "
     "covers the shoulders and chest, tasteful provocative mood without exposure"
 )
+# Per-theme opt-in overrides. mist_night carries the user-authorized relaxation: the clothing clause
+# is dropped from the positive, and the negative keeps only the hard bottom line (no nudity, no
+# minors) plus the quality/layout words. Every other theme still resolves to the constants above, so
+# the prompt recorded in its manifest stays byte-for-byte reproducible.
+THEME_BOUNDARY_POSITIVE = {
+    "mist_night": ("one adult woman in her late twenties, mature adult character design, narrow jaw "
+                   "and adult face proportions, small head relative to shoulders, elegant high-end "
+                   "alluring mood, refined and never cheap"),
+}
+THEME_NEGATIVE = {
+    "mist_night": v2.MIST_NEGATIVE,
+}
+THEME_LORA = {
+    "mist_night": v2.LORA_TAG,
+}
 
 ROOM_COMPOSITION = (
     "vertical anime character illustration for a phone UI empty state, medium shot from the waist "
@@ -254,28 +269,29 @@ CHARACTERS = {
               "large, neutral composed expression, thin outlines, plain off-white background",
     ),
     "mist_night": dict(
-        mood="misty night, loose silk shirt, languid sidelong glance",
-        room="an adult woman with long dark hair in a loose fog-blue silk shirt buttoned up with "
-             "opaque long sleeves, she stands low in the frame leaning lazily against a windowsill "
-             "and turns back to glance at the viewer over her shoulder, a slow heavy-lidded gaze, "
-             "lamplight catching her hair and the soft line of her neck, cool mist-blue and "
-             "lavender night tones with sheer curtains and drifting haze behind her",
-        header="the same adult woman with long dark hair in a loose fog-blue silk shirt leaning "
-               "against a tall window on the right side of the frame, medium shot from the waist up, "
-               "half turned toward the viewer with a slow lingering look, warm lamp rim light along "
-               "her cheek and hair, sheer curtain drifting, cool mist-blue night with faint fog "
-               "filling the quiet left side",
-        scene_a="the same adult woman sitting on the edge of a bed in a dim misty bedroom, one hand "
-                "resting behind her, body half turned as she looks back at the viewer with a quiet "
-                "inviting gaze, loose fog-blue silk shirt with long opaque sleeves buttoned to the "
-                "collar, warm bedside lamp glow against cool blue window light, drifting haze",
-        scene_b="close-up of the same adult woman's face half turned toward the viewer, long dark "
-                "hair falling across her cheek, a slow languid heavy-lidded gaze, the collar of her "
-                "loose fog-blue silk shirt framing her neck, warm lamp bokeh against a cool "
-                "mist-blue night",
+        mood="misty night, silk slip and sheer robe, languid alluring glance",
+        room="an adult woman with long dark hair kneeling on the edge of a bed in a silk pajama "
+             "set, the top slipping off one shoulder, she turns back to glance at the viewer over "
+             "her shoulder with a slow heavy-lidded gaze, one hand braced on the rumpled sheets, "
+             "warm bedside lamp rim light along her bare shoulder and collarbone, cool mist-blue "
+             "window light, sheer curtain and drifting haze behind her",
+        header="the same adult woman leaning against a tall window on the right side of the frame, "
+               "medium shot from the waist up, an oversized silk shirt unbuttoned and slipping off "
+               "one shoulder, one hand raised to tuck hair behind her ear, she glances at the "
+               "viewer with a heavy-lidded alluring look, warm lamp rim light along her cheek and "
+               "collarbone, sheer curtain drifting, cool mist-blue night with faint fog filling "
+               "the quiet left side",
+        scene_a="the same adult woman sitting on the floor by a tall window in a dim misty room, "
+                "knees drawn up, chin resting on her hand, looking at the viewer with a slow "
+                "lingering gaze, a sheer robe slipped off one shoulder over a silk slip dress, "
+                "warm lamp glow behind her against cool blue night light, drifting haze",
+        scene_b="close-up of the same adult woman's face half turned toward the viewer, wet strands "
+                "of dark hair clinging to her cheek and neck, a slow heavy-lidded gaze with lips "
+                "softly parted, bare shoulder and collarbone catching warm lamp light, cool "
+                "mist-blue bokeh",
         thumb="head and shoulders of the same adult woman, face centred and large, long dark hair "
-              "with lamplight along it, a calm knowing half smile, loose fog-blue silk shirt collar "
-              "buttoned up, plain deep teal-blue background",
+              "with lamplight along it, a knowing half smile and a slow alluring gaze, one silk "
+              "slip strap slipping off her shoulder, plain deep teal-blue background",
     ),
 }
 
@@ -290,12 +306,17 @@ def char_text(theme_id, kind):
 
 def prompt_for(kind, theme_id):
     text = char_text(theme_id, kind)
-    return v2.STYLE + ", " + BOUNDARY_POSITIVE + ", " + KINDS[kind]["composition"] + ", " + text
+    positive = THEME_BOUNDARY_POSITIVE.get(theme_id, BOUNDARY_POSITIVE)
+    body = v2.STYLE + ", " + positive + ", " + KINDS[kind]["composition"] + ", " + text
+    if theme_id in THEME_LORA:
+        return THEME_LORA[theme_id] + ", " + body
+    return body
 
 
-def negative_for(kind):
+def negative_for(kind, theme_id="deep_night"):
+    base = THEME_NEGATIVE.get(theme_id, v2.NEGATIVE + ", " + BOUNDARY)
     extra = {"portrait_room": ROOM_NEGATIVE, "thumb": THUMB_NEGATIVE}.get(kind, "")
-    return v2.NEGATIVE + ", " + BOUNDARY + (", " + extra if extra else "")
+    return base + (", " + extra if extra else "")
 
 
 def theme_specs():
@@ -312,23 +333,26 @@ def generate(kind, spec, index, seed_offset=0):
     gen_size = cfg["gen"]
     seed = seed_for(spec, index, kind, seed_offset)
     prompt = prompt_for(kind, spec["id"])
-    payload = {"prompt": prompt, "negative_prompt": negative_for(kind), "seed": seed,
+    payload = {"prompt": prompt, "negative_prompt": negative_for(kind, spec["id"]), "seed": seed,
                "steps": v2.STEPS, "cfg_scale": v2.CFG, "sampler_name": v2.SAMPLER,
                "scheduler": v2.SCHEDULER, "width": gen_size[0], "height": gen_size[1],
                "batch_size": 1, "n_iter": 1, "send_images": True, "save_images": False,
                "override_settings": {"sd_model_checkpoint": v2.MODEL}}
+    payload.update(spec.get("hires", v2.HIRES) or {})
     started = time.time()
     result = v2.request("/sdapi/v1/txt2img", payload)
     elapsed = time.time() - started
-    if elapsed > 480:
-        raise SystemExit("single image took %.0fs (>480s budget): %s/%s" % (elapsed, spec["id"], kind))
+    if elapsed > 2400:
+        raise SystemExit("single image took %.0fs (>2400s budget): %s/%s" % (elapsed, spec["id"], kind))
     source = ART / spec["id"] / (kind + ".png")
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_bytes(base64.b64decode(result["images"][0].split(",")[-1]))
-    info = {"prompt": prompt, "negative_prompt": negative_for(kind), "seed": seed,
+    info = {"prompt": prompt, "negative_prompt": negative_for(kind, spec["id"]), "seed": seed,
             "gen_size": list(gen_size), "seconds": round(elapsed, 1),
-            "request": {k: payload[k] for k in ("steps", "cfg_scale", "sampler_name", "scheduler")},
+            "request": {k: payload[k] for k in v2.REQUEST_KEYS if k in payload},
             "content_rating": CONTENT_RATING, "character": char_text(spec["id"], kind)}
+    if spec["id"] in THEME_LORA:
+        info["lora"] = "%s@%s" % (v2.LORA, v2.LORA_WEIGHT)
     # Sidecar: a later --offline run rebuilds the manifest from this, so the recorded seed keeps
     # pointing at the PNG actually on disk instead of the theme's base seed.
     source.with_suffix(".json").write_text(json.dumps(info, ensure_ascii=False, indent=2),
@@ -495,7 +519,7 @@ def build(spec, index, kinds, force, offline=False, seed_offset=0):
                 info = json.loads(sidecar.read_text(encoding="utf-8"))
             else:
                 info = {"prompt": prompt_for(kind, spec["id"]),
-                        "negative_prompt": negative_for(kind),
+                        "negative_prompt": negative_for(kind, spec["id"]),
                         "seed": seed_for(spec, index, kind), "gen_size": list(cfg["gen"]),
                         "content_rating": CONTENT_RATING, "character": char_text(spec["id"], kind)}
             info["note"] = "reused existing source %s" % source.name
@@ -503,7 +527,7 @@ def build(spec, index, kinds, force, offline=False, seed_offset=0):
         entry.update({"size": list(final), "source": str(source.relative_to(ROOT)),
                       "output": str(path.relative_to(ROOT)), "bytes": size,
                       "webp_quality": quality, "ui_budget": UI_BUDGET[kind],
-                      "style_generation": "v2" if entry["prompt"] == prompt_for(kind, spec["id"])
+                      "style_generation": spec.get("style_gen", "v2") if entry["prompt"] == prompt_for(kind, spec["id"])
                       else "v1"})
         with Image.open(path) as saved:
             real = saved.size

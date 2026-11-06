@@ -1,18 +1,24 @@
 {
-  "prompt": "masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, fully clothed in opaque fabric that covers the shoulders and chest, tasteful provocative mood without exposure, vertical anime scene illustration for a phone UI empty state, the character seen together with her place, calm nearly empty background band across the top of the canvas, the subject sits in the lower two thirds, soft depth of field, no text, the same adult woman sitting on the edge of a bed in a dim misty bedroom, one hand resting behind her, body half turned as she looks back at the viewer with a quiet inviting gaze, loose fog-blue silk shirt with long opaque sleeves buttoned to the collar, warm bedside lamp glow against cool blue window light, drifting haze",
-  "negative_prompt": "text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, low quality, blurry, bad anatomy, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, cluttered left side, nude, nudity, nsfw, explicit, topless, nipples, areola, exposed breasts, exposed chest, see-through fabric, transparent clothing, wet see-through shirt, lingerie only, exposed underwear, panties visible, cameltoe, crotch focus, spread legs, sexual pose, sexual act, suggestive object close-up, torn clothes, ripped uniform, clothes pulled open, bare shoulders, off-shoulder clothing, deep neckline, plunging neckline, bare chest, childlike face, oversized head, big round eyes, cute baby face, small chin, child, loli, underage, minor, teen body, kid, small child, toddler proportions, baby face, chibi",
+  "prompt": "<lora:add-detail-xl:0.5>, masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, elegant high-end alluring mood, refined and never cheap, vertical anime scene illustration for a phone UI empty state, the character seen together with her place, calm nearly empty background band across the top of the canvas, the subject sits in the lower two thirds, soft depth of field, no text, the same adult woman sitting on the floor by a tall window in a dim misty room, knees drawn up, chin resting on her hand, looking at the viewer with a slow lingering gaze, a sheer robe slipped off one shoulder over a silk slip dress, warm lamp glow behind her against cool blue night light, drifting haze",
+  "negative_prompt": "worst quality, low quality, blurry, bad anatomy, bad hands, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, cluttered left side, nude, nipples, genital, sex act, child, loli, minor, chibi",
   "seed": 271446,
   "gen_size": [
     768,
     1024
   ],
-  "seconds": 33.3,
+  "seconds": 586.2,
   "request": {
-    "steps": 24,
+    "steps": 32,
     "cfg_scale": 6.0,
     "sampler_name": "DPM++ 2M",
-    "scheduler": "Karras"
+    "scheduler": "Karras",
+    "enable_hr": true,
+    "hr_scale": 1.25,
+    "denoising_strength": 0.45,
+    "hr_upscaler": "Latent",
+    "hr_second_pass_steps": 0
   },
   "content_rating": "suggestive-non-explicit",
-  "character": "the same adult woman sitting on the edge of a bed in a dim misty bedroom, one hand resting behind her, body half turned as she looks back at the viewer with a quiet inviting gaze, loose fog-blue silk shirt with long opaque sleeves buttoned to the collar, warm bedside lamp glow against cool blue window light, drifting haze"
+  "character": "the same adult woman sitting on the floor by a tall window in a dim misty room, knees drawn up, chin resting on her hand, looking at the viewer with a slow lingering gaze, a sheer robe slipped off one shoulder over a silk slip dress, warm lamp glow behind her against cool blue night light, drifting haze",
+  "lora": "add-detail-xl@0.5"
 }

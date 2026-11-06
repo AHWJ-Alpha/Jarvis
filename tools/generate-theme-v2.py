@@ -23,10 +23,30 @@ ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / "artwork/themes-v2"
 RES = ROOT / "app/src/main/res/drawable-nodpi"
 API = "http://127.0.0.1:7861"
-MODEL = "sdxl\\kohaku-xl-epsilon-rev1.safetensors [516047db97]"
-SAMPLER, SCHEDULER, STEPS, CFG = "DPM++ 2M", "Karras", 24, 6.0
+MODEL = "sdxl\\pornmasterPro_noobV02VAE.safetensors [0903315a07]"
+# To put the server back on the previous checkpoint after a run:
+#   curl -s -X POST -H "Content-Type: application/json" \
+#        -d '{"sd_model_checkpoint":"sdxl\\kohaku-xl-epsilon-rev1.safetensors [516047db97]"}' \
+#        http://127.0.0.1:7861/sdapi/v1/options
+SAMPLER, SCHEDULER, STEPS, CFG = "DPM++ 2M", "Karras", 32, 6.0
 BASE_SEED = 270601
 BOOT_WAIT = 180
+# Face/detail LoRA. Opt-in per theme through spec["lora"], and the tag has to be built inside
+# prompt_for() so the manifest records exactly what went on the wire. The texture kind never takes
+# it: add-detail-xl injects structure and the dark-tile gate (sd <= 12) would fight it.
+LORA = "add-detail-xl"
+LORA_WEIGHT = 0.5
+LORA_TAG = "<lora:%s:%s>" % (LORA, LORA_WEIGHT)
+# hires.fix: the 1:1 sources read plastic, and a low-denoise 1.5x second pass is what actually
+# resolves faces. Latent upscaler plus the already-enabled Tiled VAE keep it inside 8GB; drop
+# hr_scale to 1.25 before touching anything else if a run OOMs.
+# 1.5x crashed the WebUI with exit 139 after both sampling passes had finished (the enlarged
+# decode is what blew up on the 8GB card), so the live tier is 1.25x / 0.45.
+HIRES = {"enable_hr": True, "hr_scale": 1.25, "denoising_strength": 0.45,
+         "hr_upscaler": "Latent", "hr_second_pass_steps": 0}
+# Everything a recorded request is expected to carry; only the keys actually present are saved.
+REQUEST_KEYS = ("steps", "cfg_scale", "sampler_name", "scheduler", "enable_hr", "hr_scale",
+                "denoising_strength", "hr_upscaler", "hr_second_pass_steps")
 
 STYLE = (
     "masterpiece, best quality, anime film illustration, Japanese animation background painting, "
@@ -38,6 +58,16 @@ NEGATIVE = (
     "frame, low quality, blurry, bad anatomy, extra limbs, duplicate person, photorealistic, "
     "3d render, photograph, abstract shapes, faceless, cluttered left side"
 )
+# mist_night v3: user-authorised relaxation. Hard bottom line only — no nudity, no minors — plus the
+# quality and layout negatives. Every clothing restriction that NEGATIVE never carried and every one
+# the portrait set used to add is deliberately absent here, and this override is per-theme so the
+# archived themes keep the exact string their images were made with.
+MIST_NEGATIVE = (
+    "worst quality, low quality, blurry, bad anatomy, bad hands, extra limbs, duplicate person, "
+    "photorealistic, 3d render, photograph, abstract shapes, faceless, text, letters, logo, "
+    "watermark, signature, ui, interface, split screen, collage, border, frame, cluttered left "
+    "side, nude, nipples, genital, sex act, child, loli, minor, chibi"
+)
 # The UI overlays a surface-fading scrim on the left ~63% of the banner, so the subject
 # must sit on the right and the left must stay quiet.
 BANNER_COMPOSITION = (
@@ -47,9 +77,11 @@ BANNER_COMPOSITION = (
 STYLE_NOTE = (
     "style_generation v1 images were rendered before the STYLE prefix gained 'Japanese animation "
     "background painting, anime key visual, cel-shaded brushwork, 2d anime art'; v2 images match the "
-    "current STYLE exactly. Textures carry no STYLE prefix, so they are reproduced identically either "
-    "way. The v1 set was deliberately NOT re-rendered: reviewed art was kept over metadata symmetry, "
-    "so v1 prompts are records of past runs, not reproducible with --force."
+    "current STYLE exactly; v3 images additionally carry the mist_night relaxation (per-theme "
+    "negative override, add-detail-xl LoRA tag in the prompt, 32 steps, NoobAI-XL checkpoint, "
+    "hires.fix 1.5x/0.45). Textures carry no STYLE prefix, so they are reproduced identically "
+    "either way. The v1 set was deliberately NOT re-rendered: reviewed art was kept over metadata "
+    "symmetry, so v1 prompts are records of past runs, not reproducible with --force."
 )
 TEXTURE_SUFFIX = "flat seamless texture tile, even flat lighting, no objects, no text, uniform pattern"
 # Light themes: the texture sits under body text, so it must stay near paper white. Prompt wording
@@ -138,20 +170,26 @@ THEMES = [
          texture_grain="procedural"),
     dict(id="mist_night", label="雾夜缠影", dark=True,
          palette=("#0D1620", "#353E58", "#C9C2D2"), seed=BASE_SEED + 60,
-         banner="misty bedroom at night, an adult woman in a loose fog-blue silk shirt turning to "
-                "glance back over her shoulder under a warm bedside lamp on the right side of the "
-                "frame, sheer curtain drifting near her, cold fog-blue and lavender night tones, "
-                "the left half is plain empty darkness with no detail, quiet languid mood",
-         avatar="close-up portrait of one young adult anime woman with long dark hair in a loose "
-                "pale silk shirt, a slow languid glance back at the viewer, cool mist-blue night "
-                "light with a warm lamp glow behind her, faint drifting haze",
+         style_gen="v3", lora=LORA_TAG, negative=MIST_NEGATIVE,
+         # Character-led banner: the user reads this one first, so the face and expression carry the
+         # frame while the composition prefixes still pin her to the right third.
+         banner="one adult anime woman standing at a tall window on the right side of the frame, "
+                "turning back to glance at the viewer over her shoulder, her face clearly visible "
+                "and lit by a warm bedside lamp, slow heavy-lidded gaze with lips softly parted, "
+                "a loose oversized silk shirt slipping off one shoulder, long dark hair falling "
+                "across her cheek, sheer curtain drifting in the foreground, cool mist-blue and "
+                "lavender night tones, the left half is plain empty darkness with no detail",
+         avatar="close-up portrait of one adult anime woman with long dark hair looking back at "
+                "the viewer over her shoulder, languid alluring gaze, silk slip dress with thin "
+                "straps, warm lamp rim light along her bare shoulder and collarbone, cool "
+                "mist-blue night bokeh behind her, glistening skin",
          texture="dark teal blue grain noise texture, fine film grain, faint mist shimmer, "
                  "very subtle grain",
          no_native_tiling=True),
 ]
 
 
-def request(path, payload=None, timeout=1200):
+def request(path, payload=None, timeout=2400):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(API + path, data, {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -405,16 +443,25 @@ def procedural_grain(size, palette, target_sd=11.0, shift=0):
 def prompt_for(kind, spec):
     """Single source of truth for prompts: generation and metadata checks both use it."""
     if kind == "banner":
-        return STYLE + ", " + BANNER_COMPOSITION + ", " + spec["banner"]
-    if kind == "avatar":
-        return STYLE + ", " + spec["avatar"] + ", centred head and shoulders, clean readable silhouette"
-    prefix = spec.get("texture_prefix")
-    return (prefix + ", " if prefix else "") + spec["texture"] + ", " + TEXTURE_SUFFIX
+        body = STYLE + ", " + BANNER_COMPOSITION + ", " + spec["banner"]
+    elif kind == "avatar":
+        body = STYLE + ", " + spec["avatar"] + ", centred head and shoulders, clean readable silhouette"
+    else:
+        prefix = spec.get("texture_prefix")
+        body = (prefix + ", " if prefix else "") + spec["texture"] + ", " + TEXTURE_SUFFIX
+    # Opt-in per theme so themes that never shipped with the tag stay byte-reproducible; texture is
+    # excluded outright (see LORA_TAG).
+    if spec.get("lora") and kind != "texture":
+        return spec["lora"] + ", " + body
+    return body
 
 
 def negative_for(kind, spec):
+    # Per-theme override: only a theme that opts in gets the loosened list, so every other theme
+    # keeps the exact negative prompt its recorded image was rendered with.
+    base = spec.get("negative", NEGATIVE)
     extra = spec.get("texture_negative") if kind == "texture" else None
-    return NEGATIVE + (", " + extra if extra else "")
+    return base + (", " + extra if extra else "")
 
 
 def generate(kind, spec, index, seed_offset=0):
@@ -426,6 +473,13 @@ def generate(kind, spec, index, seed_offset=0):
                "width": gen_size[0], "height": gen_size[1], "batch_size": 1, "n_iter": 1,
                "send_images": True, "save_images": False,
                "override_settings": {"sd_model_checkpoint": MODEL}}
+    # hires.fix exists to resolve faces. A flat tile gains nothing from a second pass and the
+    # detail boost fights the sd <= 12 darkness gate, so texture opts out by default; a spec can
+    # still force it with texture_hires. Everything else takes the module default.
+    if kind == "texture":
+        payload.update(spec.get("texture_hires") or {})
+    else:
+        payload.update(spec.get("hires", HIRES) or {})
     # Native circular padding makes SDXL produce blocky grids (and sometimes blanks); the light
     # textures are tiled by make_tileable() instead. Dark textures keep their historical request.
     if kind == "texture" and spec["dark"] and not spec.get("no_native_tiling"):
@@ -435,8 +489,10 @@ def generate(kind, spec, index, seed_offset=0):
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_bytes(base64.b64decode(result["images"][0].split(",")[-1]))
     info = {"prompt": prompt, "negative_prompt": negative_for(kind, spec), "seed": seed,
-            "gen_size": list(gen_size), "request": {k: payload[k] for k in
-            ("steps", "cfg_scale", "sampler_name", "scheduler")}}
+            "gen_size": list(gen_size), "request": {k: payload[k] for k in REQUEST_KEYS
+                                                    if k in payload}}
+    if spec.get("lora") and kind != "texture":
+        info["lora"] = "%s@%s" % (LORA, LORA_WEIGHT)
     return source, info
 
 
@@ -528,8 +584,10 @@ def build(spec, index, kinds, force, offline=False, seed_offset=0):
             with Image.open(path) as saved:
                 entry["qa"] = dict(entry.get("qa") or {}, **texture_qa(saved.convert("RGB")))
             entry["grain"] = spec.get("texture_grain", "sdxl")
-        # v2 == the prompt recorded here is exactly what this script would send today.
-        entry["style_generation"] = "v2" if entry.get("prompt") == prompt_for(kind, spec) else "v1"
+        # vN == the prompt recorded here is exactly what this script would send today, for the
+        # generation that theme last shipped (v3 = mist_night relaxation + NoobAI-XL + LoRA/hires).
+        entry["style_generation"] = (spec.get("style_gen", "v2")
+                                     if entry.get("prompt") == prompt_for(kind, spec) else "v1")
         images[kind] = entry
         print("  %s %dx%d %dKB q%d" % (path.name, final[0], final[1], round(size / 1024), quality), flush=True)
     return images
