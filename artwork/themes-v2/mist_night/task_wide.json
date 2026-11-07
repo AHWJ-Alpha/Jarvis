@@ -1,0 +1,24 @@
+{
+  "prompt": "<lora:add-detail-xl:0.5>, masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, elegant high-end alluring mood, refined and never cheap, natural believable anatomy and candid relaxed pose, harmonious cool mist-blue and lavender-grey palette with soft misty ambient light, wide anime empty-state illustration, two adult women standing close together framed from the chest up, both faces clearly visible and softly lit by a warm bedside lamp against cool mist-blue window light with drifting haze, natural candid interaction, the woman on the right positioned at the right third of the frame glancing at the viewer with a slow alluring heavy-lidded gaze, harmonious cool mist-blue and lavender-grey palette, no text, two adult women in a misty night room: the one on the right with long dark hair in a silk slip dress with a thin strap slipping off one shoulder, looking at the viewer with a slow heavy-lidded alluring gaze; the one on the left with short hair in an oversized unbuttoned silk shirt turned slightly toward her companion, natural relaxed posture, warm lamp rim light along their bare shoulders and collarbones, cool mist-blue window light and sheer curtain behind them",
+  "negative_prompt": "worst quality, low quality, blurry, bad anatomy, bad hands, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, cluttered left side, nude, nipples, genital, sex act, child, loli, minor, chibi",
+  "seed": 271656,
+  "gen_size": [
+    1536,
+    640
+  ],
+  "seconds": 177.1,
+  "request": {
+    "steps": 32,
+    "cfg_scale": 6.0,
+    "sampler_name": "DPM++ 2M",
+    "scheduler": "Karras",
+    "enable_hr": true,
+    "hr_scale": 1.25,
+    "denoising_strength": 0.45,
+    "hr_upscaler": "Latent",
+    "hr_second_pass_steps": 0
+  },
+  "content_rating": "suggestive-non-explicit",
+  "character": "two adult women in a misty night room: the one on the right with long dark hair in a silk slip dress with a thin strap slipping off one shoulder, looking at the viewer with a slow heavy-lidded alluring gaze; the one on the left with short hair in an oversized unbuttoned silk shirt turned slightly toward her companion, natural relaxed posture, warm lamp rim light along their bare shoulders and collarbones, cool mist-blue window light and sheer curtain behind them",
+  "lora": "add-detail-xl@0.5"
+}

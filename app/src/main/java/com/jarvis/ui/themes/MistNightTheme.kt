@@ -471,8 +471,8 @@ internal class MistNightTheme : JarvisThemeModule {
                                         "permissions" -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                             Uri.parse("package:" + context.packageName))
                                         "network" -> Intent(Settings.ACTION_WIFI_SETTINGS)
-                                        "storage" -> Intent(Settings.ACTION_DEVICE_STORAGE_SETTINGS)
-                                        "battery" -> Intent(Settings.ACTION_BATTERY_SETTINGS)
+                                        "storage" -> Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+                                        "battery" -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
                                         "proxy" -> Intent(Settings.ACTION_WIRELESS_SETTINGS)
                                         else -> null
                                     }

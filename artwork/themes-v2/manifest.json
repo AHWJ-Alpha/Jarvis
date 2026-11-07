@@ -1995,9 +1995,9 @@
           "style_generation": "v3"
         },
         "avatar": {
-          "prompt": "<lora:add-detail-xl:0.5>, masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, close-up portrait of one adult anime woman with long dark hair looking back at the viewer over her shoulder, languid alluring gaze, silk slip dress with thin straps, warm lamp rim light along her bare shoulder and collarbone, cool mist-blue night bokeh behind her, glistening skin, centred head and shoulders, clean readable silhouette",
+          "prompt": "<lora:add-detail-xl:0.5>, masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, close-up portrait of one adult anime woman with long dark hair looking back at the viewer over her shoulder, languid alluring heavy-lidded gaze with lips softly parted, natural believable anatomy, silk slip dress with thin straps slipping off one shoulder, warm lamp rim light along her bare shoulder and collarbone against cool mist-blue and lavender-grey night bokeh, soft misty light, glistening skin, centred head and shoulders, clean readable silhouette",
           "negative_prompt": "worst quality, low quality, blurry, bad anatomy, bad hands, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, cluttered left side, nude, nipples, genital, sex act, child, loli, minor, chibi",
-          "seed": 270667,
+          "seed": 270757,
           "gen_size": [
             768,
             768
@@ -2021,7 +2021,7 @@
           ],
           "source": "artwork\\themes-v2\\mist_night\\avatar.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_avatar.webp",
-          "bytes": 17590,
+          "bytes": 16200,
           "webp_quality": 85,
           "style_generation": "v3"
         },
@@ -2387,16 +2387,128 @@
             "text_band_verdict": "not required: no overlaid text",
             "boundary": "pending visual review"
           }
+        },
+        "task_wide": {
+          "prompt": "<lora:add-detail-xl:0.5>, masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, elegant high-end alluring mood, refined and never cheap, natural believable anatomy and candid relaxed pose, harmonious cool mist-blue and lavender-grey palette with soft misty ambient light, wide anime empty-state illustration, two adult women standing close together framed from the chest up, both faces clearly visible and softly lit by a warm bedside lamp against cool mist-blue window light with drifting haze, natural candid interaction, the woman on the right positioned at the right third of the frame glancing at the viewer with a slow alluring heavy-lidded gaze, harmonious cool mist-blue and lavender-grey palette, no text, two adult women in a misty night room: the one on the right with long dark hair in a silk slip dress with a thin strap slipping off one shoulder, looking at the viewer with a slow heavy-lidded alluring gaze; the one on the left with short hair in an oversized unbuttoned silk shirt turned slightly toward her companion, natural relaxed posture, warm lamp rim light along their bare shoulders and collarbones, cool mist-blue window light and sheer curtain behind them",
+          "negative_prompt": "worst quality, low quality, blurry, bad anatomy, bad hands, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, cluttered left side, nude, nipples, genital, sex act, child, loli, minor, chibi",
+          "seed": 271656,
+          "gen_size": [
+            1536,
+            640
+          ],
+          "seconds": 177.1,
+          "request": {
+            "steps": 32,
+            "cfg_scale": 6.0,
+            "sampler_name": "DPM++ 2M",
+            "scheduler": "Karras",
+            "enable_hr": true,
+            "hr_scale": 1.25,
+            "denoising_strength": 0.45,
+            "hr_upscaler": "Latent",
+            "hr_second_pass_steps": 0
+          },
+          "content_rating": "suggestive-non-explicit",
+          "character": "two adult women in a misty night room: the one on the right with long dark hair in a silk slip dress with a thin strap slipping off one shoulder, looking at the viewer with a slow heavy-lidded alluring gaze; the one on the left with short hair in an oversized unbuttoned silk shirt turned slightly toward her companion, natural relaxed posture, warm lamp rim light along their bare shoulders and collarbones, cool mist-blue window light and sheer curtain behind them",
+          "lora": "add-detail-xl@0.5",
+          "size": [
+            1536,
+            640
+          ],
+          "source": "artwork\\themes-v2\\mist_night\\task_wide.png",
+          "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_task_wide.webp",
+          "bytes": 35176,
+          "webp_quality": 82,
+          "ui_budget": {
+            "usage": "automation empty state, landscape card",
+            "max_height_dp": 220,
+            "width": "fillMaxWidth",
+            "note": "two-person framing; portrait mode uses the deterministic task_tall crop"
+          },
+          "style_generation": "v3",
+          "qa": {
+            "region": {
+              "mean": 112.3,
+              "stddev": 42.1
+            },
+            "text_band": {
+              "mean": 110.3,
+              "stddev": 40.6
+            },
+            "width": 1536,
+            "height": 640,
+            "layout": "native",
+            "quiet_max_stddev": 16.0,
+            "text_band_ok": null,
+            "text_band_verdict": "not required: no overlaid text",
+            "boundary": "pending visual review"
+          }
+        },
+        "task_tall": {
+          "prompt": "<lora:add-detail-xl:0.5>, masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, elegant high-end alluring mood, refined and never cheap, natural believable anatomy and candid relaxed pose, harmonious cool mist-blue and lavender-grey palette with soft misty ambient light, wide anime empty-state illustration, two adult women standing close together framed from the chest up, both faces clearly visible and softly lit by a warm bedside lamp against cool mist-blue window light with drifting haze, natural candid interaction, the woman on the right positioned at the right third of the frame glancing at the viewer with a slow alluring heavy-lidded gaze, harmonious cool mist-blue and lavender-grey palette, no text, two adult women in a misty night room: the one on the right with long dark hair in a silk slip dress with a thin strap slipping off one shoulder, looking at the viewer with a slow heavy-lidded alluring gaze; the one on the left with short hair in an oversized unbuttoned silk shirt turned slightly toward her companion, natural relaxed posture, warm lamp rim light along their bare shoulders and collarbones, cool mist-blue window light and sheer curtain behind them",
+          "negative_prompt": "worst quality, low quality, blurry, bad anatomy, bad hands, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, cluttered left side, nude, nipples, genital, sex act, child, loli, minor, chibi",
+          "seed": 271656,
+          "gen_size": [
+            1536,
+            640
+          ],
+          "seconds": 177.1,
+          "request": {
+            "steps": 32,
+            "cfg_scale": 6.0,
+            "sampler_name": "DPM++ 2M",
+            "scheduler": "Karras",
+            "enable_hr": true,
+            "hr_scale": 1.25,
+            "denoising_strength": 0.45,
+            "hr_upscaler": "Latent",
+            "hr_second_pass_steps": 0
+          },
+          "content_rating": "suggestive-non-explicit",
+          "character": "two adult women in a misty night room: the one on the right with long dark hair in a silk slip dress with a thin strap slipping off one shoulder, looking at the viewer with a slow heavy-lidded alluring gaze; the one on the left with short hair in an oversized unbuttoned silk shirt turned slightly toward her companion, natural relaxed posture, warm lamp rim light along their bare shoulders and collarbones, cool mist-blue window light and sheer curtain behind them",
+          "lora": "add-detail-xl@0.5",
+          "size": [
+            480,
+            640
+          ],
+          "source": "artwork\\themes-v2\\mist_night\\task_wide.png",
+          "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_task_tall.webp",
+          "bytes": 6724,
+          "webp_quality": 84,
+          "ui_budget": {
+            "usage": "automation empty state, portrait-mode card",
+            "width": 260,
+            "aspect": "3:4",
+            "note": "deterministic right-third crop of task_wide; never scaled non-uniformly"
+          },
+          "style_generation": "v3",
+          "qa": {
+            "layout": "crop-right-third",
+            "text_band_verdict": "not required: no overlaid text",
+            "boundary": "pending visual review"
+          }
         }
       },
       "content_rating": "suggestive-non-explicit"
     }
   ],
-  "generated_at": "2026-11-07T00:02:17",
+  "generated_at": "2026-11-07T18:45:26",
   "style_note": "style_generation v1 images were rendered before the STYLE prefix gained 'Japanese animation background painting, anime key visual, cel-shaded brushwork, 2d anime art'; v2 images match the current STYLE exactly; v3 images additionally carry the mist_night relaxation (per-theme negative override, add-detail-xl LoRA tag in the prompt, 32 steps, NoobAI-XL checkpoint, hires.fix 1.5x/0.45). Textures carry no STYLE prefix, so they are reproduced identically either way. The v1 set was deliberately NOT re-rendered: reviewed art was kept over metadata symmetry, so v1 prompts are records of past runs, not reproducible with --force.",
   "portrait_generator": "tools/generate-portraits-v2.py",
   "portrait_note": "Character illustration set: portrait_room / scene_a / scene_b (768x1024, conversation empty-state rotation), portrait_header (1536x640, settings header), thumb (512x512, small card icon). Every character is authored as an adult woman and the negative prompt carries an explicit no-nudity / no-minor block; content_rating 'suggestive-non-explicit' is the audited ceiling for this set.",
   "ui_budget": {
+    "task_wide": {
+      "usage": "automation empty state, landscape card",
+      "max_height_dp": 220,
+      "width": "fillMaxWidth",
+      "note": "two-person framing; portrait mode uses the deterministic task_tall crop"
+    },
+    "task_tall": {
+      "usage": "automation empty state, portrait-mode card",
+      "width": 260,
+      "aspect": "3:4",
+      "note": "deterministic right-third crop of task_wide; never scaled non-uniformly"
+    },
     "portrait_room": {
       "usage": "conversation empty state, one of three rotating illustrations",
       "rotation_group": [
