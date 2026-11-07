@@ -65,7 +65,9 @@ BOUNDARY_POSITIVE = (
 THEME_BOUNDARY_POSITIVE = {
     "mist_night": ("one adult woman in her late twenties, mature adult character design, narrow jaw "
                    "and adult face proportions, small head relative to shoulders, elegant high-end "
-                   "alluring mood, refined and never cheap"),
+                   "alluring mood, refined and never cheap, natural believable anatomy and candid "
+                   "relaxed pose, harmonious cool mist-blue and lavender-grey palette with soft "
+                   "misty ambient light"),
 }
 THEME_NEGATIVE = {
     "mist_night": v2.MIST_NEGATIVE,
@@ -100,6 +102,15 @@ THUMB_COMPOSITION = (
     "background, clear readable silhouette at small sizes, no text"
 )
 
+TASK_WIDE_COMPOSITION = (
+    "wide anime empty-state illustration, two adult women standing close together framed from "
+    "the chest up, both faces clearly visible and softly lit by a warm bedside lamp against cool "
+    "mist-blue window light with drifting haze, natural candid interaction, the woman on the "
+    "right positioned at the right third of the frame glancing at the viewer with a slow "
+    "alluring heavy-lidded gaze, harmonious cool mist-blue and lavender-grey palette, no text"
+)
+
+
 KINDS = {
     "portrait_room": dict(gen=(768, 1024), final=(768, 1024), quality=84, budget=260_000,
                           composition=ROOM_COMPOSITION, vertical=True),
@@ -111,8 +122,10 @@ KINDS = {
                     composition=CLOSEUP_COMPOSITION, vertical=True),
     "thumb": dict(gen=(768, 768), final=(512, 512), quality=85, budget=80_000,
                   composition=THUMB_COMPOSITION, vertical=False),
+    "task_wide": dict(gen=(1536, 640), final=(1536, 640), quality=82, budget=220_000,
+                      composition=TASK_WIDE_COMPOSITION, vertical=False),
 }
-KIND_ORDER = ("portrait_room", "portrait_header", "scene_a", "scene_b", "thumb")
+KIND_ORDER = ("portrait_room", "portrait_header", "scene_a", "scene_b", "thumb", "task_wide")
 
 THUMB_NEGATIVE = ("cropped head, forehead cut off, extreme close-up, zoomed face, "
                  "half face out of frame")
@@ -125,6 +138,18 @@ ROOM_NEGATIVE = (
 
 # ui_budget: what the Kotlin layer must honour, so the artwork can never take over the screen.
 UI_BUDGET = {
+    "task_wide": {
+        "usage": "automation empty state, landscape card",
+        "max_height_dp": 220,
+        "width": "fillMaxWidth",
+        "note": "two-person framing; portrait mode uses the deterministic task_tall crop",
+    },
+    "task_tall": {
+        "usage": "automation empty state, portrait-mode card",
+        "width": 260,
+        "aspect": "3:4",
+        "note": "deterministic right-third crop of task_wide; never scaled non-uniformly",
+    },
     "portrait_room": {
         "usage": "conversation empty state, one of three rotating illustrations",
         "rotation_group": ["portrait_room", "scene_a", "scene_b"],
@@ -292,12 +317,18 @@ CHARACTERS = {
         thumb="head and shoulders of the same adult woman, face centred and large, long dark hair "
               "with lamplight along it, a knowing half smile and a slow alluring gaze, one silk "
               "slip strap slipping off her shoulder, plain deep teal-blue background",
+        task="two adult women in a misty night room: the one on the right with long dark hair in "
+             "a silk slip dress with a thin strap slipping off one shoulder, looking at the "
+             "viewer with a slow heavy-lidded alluring gaze; the one on the left with short "
+             "hair in an oversized unbuttoned silk shirt turned slightly toward her companion, "
+             "natural relaxed posture, warm lamp rim light along their bare shoulders and "
+             "collarbones, cool mist-blue window light and sheer curtain behind them",
     ),
 }
 
 
 KIND_KEY = {"portrait_room": "room", "portrait_header": "header", "scene_a": "scene_a",
-            "scene_b": "scene_b", "thumb": "thumb"}
+            "scene_b": "scene_b", "thumb": "thumb", "task_wide": "task"}
 
 
 def char_text(theme_id, kind):
@@ -477,6 +508,8 @@ def build(spec, index, kinds, force, offline=False, seed_offset=0):
     for kind in KIND_ORDER:
         if kinds and kind not in kinds:
             continue
+        if KIND_KEY.get(kind) not in CHARACTERS.get(spec["id"], {}):
+            continue
         cfg = KINDS[kind]
         source = ART / spec["id"] / (kind + ".png")
         if offline and not source.exists():
@@ -492,12 +525,15 @@ def build(spec, index, kinds, force, offline=False, seed_offset=0):
         final = cfg["final"]
         with Image.open(source) as opened:
             art = opened.convert("RGB")
-            art = v2.tint(art, spec["palette"], 0.08, final)
+            art = v2.tint(art, spec["palette"], 0.16 if spec["id"] == "mist_night" else 0.08, final)
             native = quiet_zone(art, kind)
             layout = "native"
             # A close-up (scene_b) has nothing but the face up there: extending it upward would
             # invent a giant blurred head, so only the wider vertical framings get the extension.
-            if cfg["vertical"] and kind != "scene_b" and native["region"]["stddev"] > QUIET_MAX_SD:
+            # mist_night is excluded too: its illustrations carry no overlaid text (the quiet band
+            # would be dead space) and the extension's vertical squash distorted the subject.
+            if (cfg["vertical"] and kind != "scene_b" and spec["id"] != "mist_night"
+                    and native["region"]["stddev"] > QUIET_MAX_SD):
                 art = headroom(art)
                 layout = "headroom-extend"
         centroid, shift = None, 0
@@ -549,6 +585,25 @@ def build(spec, index, kinds, force, offline=False, seed_offset=0):
         images[kind] = entry
         print("  %s %dx%d %dKB q%d %s" % (path.name, real[0], real[1], round(size / 1024), quality,
                                           layout), flush=True)
+        if kind == "task_wide":
+            # Q1=C: one wide two-person render feeds both orientations. The portrait card takes a
+            # fixed right-third crop (the composition puts that woman at x=0.75), so the only
+            # transformation is a crop -- never a stretch.
+            tall = art.crop((912, 0, 1392, 640))
+            tall_path = RES / ("theme_%s_task_tall.webp" % spec["id"])
+            tq, tsize = v2.save_budgeted(tall, tall_path, 84, 160_000)
+            tall_entry = dict(entry)
+            tall_entry.update({"size": [480, 640],
+                               "source": str(source.relative_to(ROOT)),
+                               "output": str(tall_path.relative_to(ROOT)),
+                               "bytes": tsize, "webp_quality": tq,
+                               "ui_budget": UI_BUDGET["task_tall"],
+                               "qa": {"layout": "crop-right-third",
+                                      "text_band_verdict": "not required: no overlaid text",
+                                      "boundary": "pending visual review"}})
+            images["task_tall"] = tall_entry
+            print("  %s 480x640 %dKB q%d crop-right-third" % (tall_path.name,
+                                                              round(tsize / 1024), tq), flush=True)
     return images
 
 

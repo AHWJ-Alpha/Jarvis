@@ -1,5 +1,27 @@
 # Jarvis changelog
 
+## 0.0.17
+
+### Theme lineup: 4+1 cold mist
+
+- Fine-tune `deep_night` (深海夜航) and `ink_moon` (水墨山月); reduce the sweetness of `sakura_night` (樱夜校园); move `paper_minimal` (纸感极简) onto the cold-mist light palette.
+- Remove `morning_bento` and add `mist_night` (雾夜缠影) with a glass/frost/breathing global look.
+
+### mist_night illustration pipeline v3
+
+- Generate with NoobAI-XL plus the add-detail-xl LoRA at 0.5, hires 1.25x, 32 steps / CFG 6 / DPM++ 2M Karras, clip_skip 2; raise tint from 0.08 to 0.16 for tone blending; unlock the mist boundary prompts (personal use only).
+- Keep sources in `artwork/themes-v2/mist_night`, pack webp output to `app/src/main/res/drawable-nodpi`, and gate assets with `artwork/themes-v2/verify_assets.ps1` (`BUDGET_ALL_OK`).
+
+### Two-crop dual illustration mechanism
+
+- Ship each task illustration twice: `task_wide` (1536x640 two-person composition) for landscape and `task_tall` (pure crop of the right third, 480x640) for portrait — one artwork per task, zero stretching.
+
+### mist_night screens rebuilt from the three design mockups
+
+- Chat screen: hero card plus glass input card plus glass capsule bottom bar; the 5 tabs are unchanged.
+- Task screen: responsive landscape/portrait layout, illustration only in the empty state, and a read-only Preflight check panel whose 5 rows deep-link to system settings.
+- Settings screen: avatar card plus floating-bubble feature card.
+
 ## 0.0.15
 
 - Add the DSH-style chat layout with message-level edit, undo, and branch actions.

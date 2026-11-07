@@ -64,6 +64,32 @@ $env:ANDROID_SDK_ROOT = "C:\Users\lenovo\AppData\Local\Android\Sdk"
 
 Debug APK：`app/build/outputs/apk/debug/app-debug.apk`
 
+## 主题阵容与 mist_night
+
+主题阵容为 4+1「冷雾」：
+
+| 主题 id | 名称 | 本轮变化 |
+| --- | --- | --- |
+| `deep_night` | 深海夜航 | 微调 |
+| `ink_moon` | 水墨山月 | 微调 |
+| `sakura_night` | 樱夜校园 | 降甜 |
+| `paper_minimal` | 纸感极简 | 改走冷雾浅色 |
+| `mist_night` | 雾夜缠影 | 新增（`morning_bento` 已删除） |
+
+`mist_night`（雾夜缠影，「雾蓝 · 玻璃棱边」）以玻璃/霜/呼吸感作为全局视觉：毛玻璃卡片（API31+ blur+saturation，低版本回退）、1dp 白 6% 内描边、5s 呼吸光点、180–240ms 柔和进出场与 0.98 软按压；深底 #0F1218 / 浅底 #F4F5F9、主色雾蓝 #8FA8C8。
+
+### 插画管线（mist_night v3，一行命令）
+
+NoobAI-XL + add-detail-xl LoRA(0.5)、hires 1.25x、32 步 / CFG 6 / DPM++ 2M Karras、clip_skip 2；tint 0.08→0.16 色调融合；mist 边界提示词解封（仅个人使用）。源图在 `artwork/themes-v2/mist_night/`，产物 webp 落 `app/src/main/res/drawable-nodpi/theme_mist_night_*.webp`。
+
+```powershell
+& "D:\sd-webui-aki(1)\sd-webui-aki-v4.11.1-cu128\python\python.exe" tools/generate-theme-v2.py --theme mist_night   # 资源闸门：powershell -File artwork/themes-v2/verify_assets.ps1 需 BUDGET_ALL_OK
+```
+
+### 双人插画双图裁切
+
+同一张任务插画出两份产物：`task_wide`（1536x640 双人构图）供横屏，`task_tall` 取其右三分之一纯裁切（480x640）供竖屏——横屏用 wide、竖屏用 tall，纯裁切零拉伸。
+
 ## 当前首步范围
 
 - Jarvis 主界面和四个入口：对话、任务、工作区、设置。

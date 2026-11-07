@@ -174,15 +174,18 @@ THEMES = [
          # Character-led banner: the user reads this one first, so the face and expression carry the
          # frame while the composition prefixes still pin her to the right third.
          banner="one adult anime woman standing at a tall window on the right side of the frame, "
-                "turning back to glance at the viewer over her shoulder, her face clearly visible "
-                "and lit by a warm bedside lamp, slow heavy-lidded gaze with lips softly parted, "
-                "a loose oversized silk shirt slipping off one shoulder, long dark hair falling "
-                "across her cheek, sheer curtain drifting in the foreground, cool mist-blue and "
-                "lavender night tones, the left half is plain empty darkness with no detail",
+                "turning back to glance at the viewer over her shoulder with a slow heavy-lidded "
+                "alluring gaze and lips softly parted, natural relaxed posture with believable "
+                "fabric folds, a loose oversized silk shirt slipping off one shoulder, long dark "
+                "hair falling across her cheek, sheer curtain drifting in the foreground, cool "
+                "mist-blue and lavender-grey night tones harmonised with deep blue-violet, soft "
+                "misty ambient light, the left half is plain empty darkness with no detail",
          avatar="close-up portrait of one adult anime woman with long dark hair looking back at "
-                "the viewer over her shoulder, languid alluring gaze, silk slip dress with thin "
-                "straps, warm lamp rim light along her bare shoulder and collarbone, cool "
-                "mist-blue night bokeh behind her, glistening skin",
+                "the viewer over her shoulder, languid alluring heavy-lidded gaze with lips "
+                "softly parted, natural believable anatomy, silk slip dress with thin straps "
+                "slipping off one shoulder, warm lamp rim light along her bare shoulder and "
+                "collarbone against cool mist-blue and lavender-grey night bokeh, soft misty "
+                "light, glistening skin",
          texture="dark teal blue grain noise texture, fine film grain, faint mist shimmer, "
                  "very subtle grain",
          no_native_tiling=True),
@@ -542,7 +545,8 @@ def build(spec, index, kinds, force, offline=False, seed_offset=0):
                 left = (art.width - final[0]) // 2
                 art = art.crop((left, (art.height - final[1]) // 2, left + final[0],
                                 (art.height - final[1]) // 2 + final[1]))
-            strength = spec.get("texture_tint", 0.18) if kind == "texture" else 0.08
+            strength = (spec.get("texture_tint", 0.18) if kind == "texture"
+                        else (0.16 if spec["id"] == "mist_night" else 0.08))
             art = tint(art, spec["palette"], strength, final) if strength else art.convert("RGB")
             if kind == "texture" and spec.get("texture_grain") == "procedural_neon":
                 art = procedural_neon_grid(final, spec["texture_base"])

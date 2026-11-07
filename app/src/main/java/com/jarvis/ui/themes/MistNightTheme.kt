@@ -1,5 +1,7 @@
 package com.jarvis.ui.themes
 
+import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
@@ -46,6 +48,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -309,12 +312,10 @@ internal class MistNightTheme : JarvisThemeModule {
                     JarvisIconAction(Icons.Default.Refresh, "刷新自动化", cb.onRefresh)
                     JarvisIconAction(Icons.Default.Add, "新建规则", cb.onCreateRuleStart)
                 })
-            Row(Modifier.weight(1f).fillMaxWidth()
-                .padding(horizontal = JarvisSpacing.pageHorizontal),
-                horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space5)) {
-                // 左栏 55%：列表/空态/表单原样搬入；权限申请等可操作提示保留在左，右栏面板只读。
-                Column(Modifier.weight(0.55f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space7)) {
+            val cfg = LocalConfiguration.current
+            val landscape = cfg.screenWidthDp >= cfg.screenHeightDp
+            // 左栏：列表/空态/表单原样搬入；权限申请等可操作提示保留在左，右栏面板只读。
+            val leftBody: @Composable ColumnScope.() -> Unit = {
                     MistSectionCard(modifier = Modifier.fillMaxWidth(),
                         contentPadding = JarvisSpacing.space6) {
                         NoticeLine("规则默认暂停；启用后只匹配目标应用通知，并在完成后核实结果。")
@@ -339,13 +340,22 @@ internal class MistNightTheme : JarvisThemeModule {
                     Column(Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space5),
                         horizontalAlignment = Alignment.CenterHorizontally) {
-                        // 竖长圆角插画卡：portrait_room 竖图，圆角 xl，高 420dp。
-                        Image(
-                            painter = painterResource(R.drawable.theme_mist_night_portrait_room),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.width(260.dp).height(420.dp).clip(JarvisShapes.xl)
-                        )
+                        // 插画卡按朝向选图：横屏 task_wide（约16:9），竖屏 task_tall（约3:4）。
+                        if (landscape) {
+                            Image(
+                                painter = painterResource(R.drawable.theme_mist_night_task_wide),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxWidth().height(200.dp).clip(JarvisShapes.xl)
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(R.drawable.theme_mist_night_task_tall),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.width(260.dp).height(390.dp).clip(JarvisShapes.xl)
+                            )
+                        }
                         Text("还没有自动化", style = JarvisType.titleScreen,
                             color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
                         Text("在对话里说“当哔哩哔哩上有人回复我就立刻回复”，或点下面的按钮直接新建一条。",
@@ -445,9 +455,9 @@ internal class MistNightTheme : JarvisThemeModule {
                     }
                 }
                 Spacer(Modifier.height(JarvisSpacing.space5))
-                }
-                // 右栏 45%：常驻玻璃面板「运行前检查」——只读展示 Preflight 快照，进入页面取一次。
-                Column(Modifier.weight(0.45f).verticalScroll(rememberScrollState())) {
+            }
+            // 右栏：常驻玻璃面板「运行前检查」——只读展示 Preflight 快照，进入页面取一次。
+            val rightBody: @Composable ColumnScope.() -> Unit = {
                     val context = LocalContext.current
                     var preflightItems by remember { mutableStateOf(emptyList<PreflightItem>()) }
                     LaunchedEffect(Unit) { preflightItems = Preflight.snapshot(context) }
@@ -455,7 +465,21 @@ internal class MistNightTheme : JarvisThemeModule {
                     val a11y = if (state.accessibilityGranted) "已连接" else "未连接"
                     MistCard("运行前检查", "通知访问：" + access + " · 无障碍：" + a11y) {
                         preflightItems.forEach { item ->
-                            Row(Modifier.fillMaxWidth().heightIn(min = JarvisSize.denseRowHeight),
+                            Row(Modifier.fillMaxWidth().heightIn(min = JarvisSize.denseRowHeight)
+                                .clickable {
+                                    val target = when (item.id) {
+                                        "permissions" -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:" + context.packageName))
+                                        "network" -> Intent(Settings.ACTION_WIFI_SETTINGS)
+                                        "storage" -> Intent(Settings.ACTION_DEVICE_STORAGE_SETTINGS)
+                                        "battery" -> Intent(Settings.ACTION_BATTERY_SETTINGS)
+                                        "proxy" -> Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                                        else -> null
+                                    }
+                                    if (target != null) {
+                                        runCatching { context.startActivity(target) }
+                                    }
+                                },
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(40.dp).clip(JarvisShapes.pill)
                                     .background(MaterialTheme.colorScheme.surfaceContainer),
@@ -504,6 +528,23 @@ internal class MistNightTheme : JarvisThemeModule {
                                 else MaterialTheme.colorScheme.onErrorContainer)
                         }
                     }
+            }
+            if (landscape) {
+                Row(Modifier.weight(1f).fillMaxWidth()
+                    .padding(horizontal = JarvisSpacing.pageHorizontal),
+                    horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space5)) {
+                    Column(Modifier.weight(0.5f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space7),
+                        content = leftBody)
+                    Column(Modifier.weight(0.5f).verticalScroll(rememberScrollState()),
+                        content = rightBody)
+                }
+            } else {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(horizontal = JarvisSpacing.pageHorizontal),
+                    verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space7)) {
+                    leftBody()
+                    rightBody()
                 }
             }
             MistBottomBar(ctx.shell)
