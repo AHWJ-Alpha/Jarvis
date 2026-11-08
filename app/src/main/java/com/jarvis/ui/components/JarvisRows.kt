@@ -82,7 +82,7 @@ fun ListRow(
             .fillMaxWidth()
             .then(interactive)
             .heightIn(min = ListRowMinHeight)
-            .padding(vertical = JarvisSpacing.space3),
+            .padding(vertical = JarvisSpacing.space2),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (leading != null) {

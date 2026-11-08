@@ -157,6 +157,9 @@ private val MistLight = ThemePalette(
     onTertiary = Color(0xFFFFFFFF)
 )
 
+/** 明暗三档的短标签：滑块右侧只放得下两个字，长描述留给无障碍。 */
+private val mistModeShort = listOf("跟随", "浅色", "深色")
+
 /** 设置页的明暗三档，顺序与 [ThemeModeOverride] 的语义一一对应。 */
 private val mistModes = listOf(
     ThemeModeOverride.FOLLOW_SYSTEM, ThemeModeOverride.LIGHT, ThemeModeOverride.DARK
@@ -700,7 +703,7 @@ internal class MistNightTheme : JarvisThemeModule {
                                 })
                             }
                         }
-                        JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
+                        JarvisDivider(Modifier.padding(vertical = 3.dp))
                     }
                 }
                 MistWorkspaceForm(artwork, editing, state, cb) { editing = null }
@@ -730,28 +733,36 @@ internal class MistNightTheme : JarvisThemeModule {
                     Column(verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space5)) {
                         SectionHeader("显示")
                         MistSectionCard(modifier = Modifier.fillMaxWidth(),
-                    contentPadding = JarvisSpacing.space5) {
-                    ListRow(title = "主题", subtitle = "雾夜缠影",
-                        trailing = { StatusBadge("当前", BadgeTone.ACTIVE) })
-                    JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
+                    contentPadding = JarvisSpacing.space4) {
+                    ListRow(title = "主题", subtitle = "雾夜缠影 · 唯一可选")
+                    JarvisDivider(Modifier.padding(vertical = 3.dp))
                     // 明暗偏好：三档直接给三枚图标（跟随/浅/深），当前档用主色，交互与 SakuraNight 一致。
-                    Row(Modifier.fillMaxWidth().heightIn(min = JarvisSize.denseRowHeight),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        JarvisGlyphLabel(Icons.Default.Brightness6, "明暗", modifier = Modifier.weight(1f))
-                    }
-                    MistStepper(mistModes.size, mistModes.indexOf(state.modeOverride).coerceAtLeast(0),
-                        { cb.onModeOverrideChange(mistModes[it]) }) { i ->
-                        // 演示：滑块走到哪档就显示那档的图标（跟随/浅色/深色）。
-                        Icon(mistModeGlyphs[i].first, null, Modifier.size(20.dp),
+                    val modeIndex = mistModes.indexOf(state.modeOverride).coerceAtLeast(0)
+                    MistSliderRow(
+                        title = "明暗",
+                        valueText = mistModeShort.getOrElse(modeIndex) { "" },
+                        steps = mistModes.size,
+                        index = modeIndex,
+                        onChange = { cb.onModeOverrideChange(mistModes[it]) }
+                    ) { i ->
+                        // 演示：走到哪档就显示那档的图标（跟随/浅色/深色）。
+                        Icon(mistModeGlyphs[i].first, null, Modifier.size(22.dp),
                             tint = MaterialTheme.colorScheme.primary)
                     }
-                    JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
+                    JarvisDivider(Modifier.padding(vertical = 3.dp))
                     ListRow(title = "版本",
                         subtitle = state.versionName.ifBlank { state.bootstrapReport.runtimeVersion },
                         trailing = {
-                            JarvisGlyphLabel(runtimeIcon(state.bootstrapReport.state),
+                            // 状态改成纯文字：一个孤立的小图标读不出含义，还得猜。
+                            Text(
                                 runtimeLabel(state.bootstrapReport.state),
-                                tone = runtimeActionTone(state.bootstrapReport.state))
+                                style = JarvisType.bodyMeta,
+                                color = when (runtimeActionTone(state.bootstrapReport.state)) {
+                                    JarvisActionTone.DANGER -> MaterialTheme.colorScheme.error
+                                    JarvisActionTone.ACCENT -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
                         })
                 }
                     }
@@ -760,17 +771,23 @@ internal class MistNightTheme : JarvisThemeModule {
                     Column(verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space5)) {
                         SectionHeader("行为")
                         MistSectionCard(modifier = Modifier.fillMaxWidth(),
-                    contentPadding = JarvisSpacing.space5) {
+                    contentPadding = JarvisSpacing.space4) {
                     SettingSwitchRow("限制模式", state.restrictionMode, cb.onRestrictionChange,
                         subtitle = "默认开启，控制高风险内容和动作")
-                    JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
+                    JarvisDivider(Modifier.padding(vertical = 3.dp))
                     SettingSwitchRow("启用命令通道", state.commandChannelEnabled, cb.onCommandChange,
                         subtitle = "指定会话可发送 /claw 命令，其余消息走普通人格")
-                    JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
+                    JarvisDivider(Modifier.padding(vertical = 3.dp))
                     SettingSwitchRow("深度思考", state.deepThinkingEnabled, cb.onDeepThinkingChange,
                         subtitle = "开启后由下方档位控制")
-                    MistStepper(efforts.size, efforts.indexOf(state.reasoningEffort).coerceAtLeast(0),
-                        { cb.onReasoningEffortChange(efforts[it]) }) { MistStepDots(efforts.size, it) }
+                    val effortIndex = efforts.indexOf(state.reasoningEffort).coerceAtLeast(0)
+                    MistSliderRow(
+                        title = "档位",
+                        valueText = efforts.getOrElse(effortIndex) { "" },
+                        steps = efforts.size,
+                        index = effortIndex,
+                        onChange = { cb.onReasoningEffortChange(efforts[it]) }
+                    ) { MistStepDots(efforts.size, it) }
                 }
                     }
                 }
@@ -778,7 +795,7 @@ internal class MistNightTheme : JarvisThemeModule {
                     Column(verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space5)) {
                         SectionHeader("模型连接")
                         MistSectionCard(modifier = Modifier.fillMaxWidth(),
-                            contentPadding = JarvisSpacing.space5) {
+                            contentPadding = JarvisSpacing.space4) {
                     MistField(MistFieldSpec("模型 Base URL", state.modelBaseUrl, cb.onModelBaseUrlChange))
                     MistField(MistFieldSpec("模型名", state.modelName, cb.onModelNameChange))
                     MistField(MistFieldSpec("模型 API Key", state.modelApiKey, cb.onModelApiKeyChange, secret = true))
@@ -818,7 +835,7 @@ internal class MistNightTheme : JarvisThemeModule {
                     Column(verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space5)) {
                         SectionHeader("安全")
                         MistSectionCard(modifier = Modifier.fillMaxWidth(),
-                    contentPadding = JarvisSpacing.space5) {
+                    contentPadding = JarvisSpacing.space4) {
                     state.rootModes.forEach { mode ->
                         val current = mode.key == state.rootModeKey
                         ListRow(title = mode.label,
@@ -827,7 +844,7 @@ internal class MistNightTheme : JarvisThemeModule {
                                 JarvisGlyphLabel(Icons.Default.ChevronRight, "切换")
                             }),
                             onClick = { cb.onRootModeRequest(mode) })
-                        JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
+                        JarvisDivider(Modifier.padding(vertical = 3.dp))
                     }
                     val report = state.bootstrapReport
                     ListRow(title = "root / Bridge Token",
@@ -843,7 +860,7 @@ internal class MistNightTheme : JarvisThemeModule {
                         MistLabeledAction(Icons.Default.Refresh, "重新检查",
                             { cb.onRefreshRuntime() })
                     }
-                    JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
+                    JarvisDivider(Modifier.padding(vertical = 3.dp))
                     val overlay = if (state.overlayGranted) "已授权" else "未授权"
                     val a11y = if (state.accessibilityGranted) "已启用" else "未启用"
                     NoticeLine("悬浮窗：" + overlay + " · 无障碍：" + a11y)
@@ -882,7 +899,7 @@ internal class MistNightTheme : JarvisThemeModule {
                 }
                 // 卡片B「浮球功能」：现网浮球开关（自安全分节搬入，键与语义零变化）+ 浮窗行为控件原样保留。
                 MistSectionCard(modifier = Modifier.fillMaxWidth(),
-                    contentPadding = JarvisSpacing.space5) {
+                    contentPadding = JarvisSpacing.space4) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(40.dp).clip(JarvisShapes.sm)
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -896,9 +913,10 @@ internal class MistNightTheme : JarvisThemeModule {
                             subtitle = "语音任务识别后会直接交给 Jarvis 执行",
                             modifier = Modifier.weight(1f))
                     }
-                    JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
-                    ListRow(title = "悬浮球边长", subtitle = state.floatingSizeDp.toString() + " dp")
-                    MistStepper(
+                    JarvisDivider(Modifier.padding(vertical = 3.dp))
+                    MistSliderRow(
+                        title = "悬浮球边长",
+                        valueText = state.floatingSizeDp.toString() + "dp",
                         steps = state.avatarSizeChoices.size,
                         index = state.avatarSizeChoices.indexOf(state.floatingSizeDp).coerceAtLeast(0),
                         onChange = { cb.onFloatingSizeChange(state.avatarSizeChoices[it]) }
@@ -911,29 +929,49 @@ internal class MistNightTheme : JarvisThemeModule {
                         )
                     }
                     if (state.floatingShapes.isNotEmpty()) {
-                        JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
-                        ListRow(title = "悬浮球形状",
-                            subtitle = state.floatingShapes.firstOrNull { it.key == state.floatingShapeKey }?.label
-                                ?: state.floatingShapeKey)
-                        MistChipRow(state.floatingShapes.map { it.label },
-                            state.floatingShapes.indexOfFirst { it.key == state.floatingShapeKey },
-                            { cb.onFloatingShapeChange(state.floatingShapes[it].key) })
+                        JarvisDivider(Modifier.padding(vertical = 3.dp))
+                        val shapeIndex =
+                            state.floatingShapes.indexOfFirst { it.key == state.floatingShapeKey }
+                                .coerceAtLeast(0)
+                        MistSliderRow(
+                            title = "悬浮球形状",
+                            valueText = state.floatingShapes.getOrNull(shapeIndex)?.label ?: "",
+                            steps = state.floatingShapes.size,
+                            index = shapeIndex,
+                            onChange = { cb.onFloatingShapeChange(state.floatingShapes[it].key) }
+                        ) { i ->
+                            // 演示：直接画出当前形状，不用读文字标签。
+                            val shape = when (state.floatingShapes[i].key) {
+                                "circle" -> JarvisShapes.pill
+                                "rounded" -> JarvisShapes.md
+                                else -> JarvisShapes.sm
+                            }
+                            Box(
+                                Modifier.size(30.dp).clip(shape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), shape)
+                            )
+                        }
                     }
-                    JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
-                    ListRow(title = "双击/三击暂时隐藏", subtitle = state.avatarHideSeconds.toString() + " 秒")
-                    MistStepper(
+                    JarvisDivider(Modifier.padding(vertical = 3.dp))
+                    MistSliderRow(
+                        title = "双击/三击暂时隐藏",
+                        valueText = state.avatarHideSeconds.toString() + "秒",
                         steps = state.hideSecondChoices.size,
                         index = state.hideSecondChoices.indexOf(state.avatarHideSeconds).coerceAtLeast(0),
                         onChange = { cb.onAvatarHideSecondsChange(state.hideSecondChoices[it]) }
                     ) { MistStepDots(state.hideSecondChoices.size, it) }
-                    JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
+                    JarvisDivider(Modifier.padding(vertical = 3.dp))
                     if (state.gestureOptions.isNotEmpty()) {
-                        ListRow(title = "双击操作",
-                            subtitle = state.gestureOptions.firstOrNull { it.key == state.doubleGestureKey }?.label
-                                ?: state.doubleGestureKey)
-                        MistChipRow(state.gestureOptions.map { it.label },
-                            state.gestureOptions.indexOfFirst { it.key == state.doubleGestureKey },
-                            { cb.onDoubleGestureChange(state.gestureOptions[it].key) })
+                        val dblIndex = state.gestureOptions
+                            .indexOfFirst { it.key == state.doubleGestureKey }.coerceAtLeast(0)
+                        MistSliderRow(
+                            title = "双击操作",
+                            valueText = state.gestureOptions.getOrNull(dblIndex)?.label ?: "",
+                            steps = state.gestureOptions.size,
+                            index = dblIndex,
+                            onChange = { cb.onDoubleGestureChange(state.gestureOptions[it].key) }
+                        )
                     }
                     MistField(MistFieldSpec("双击时执行的任务", state.doubleTask, cb.onDoubleTaskChange))
                     state.savedAutomations.take(3).forEach { rule ->
@@ -941,14 +979,17 @@ internal class MistNightTheme : JarvisThemeModule {
                             cb.onSelectAutomationForGesture(state.doubleGestureKey, rule.id)
                         }
                     }
-                    JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
+                    JarvisDivider(Modifier.padding(vertical = 3.dp))
                     if (state.gestureOptions.isNotEmpty()) {
-                        ListRow(title = "三击操作",
-                            subtitle = state.gestureOptions.firstOrNull { it.key == state.tripleGestureKey }?.label
-                                ?: state.tripleGestureKey)
-                        MistChipRow(state.gestureOptions.map { it.label },
-                            state.gestureOptions.indexOfFirst { it.key == state.tripleGestureKey },
-                            { cb.onTripleGestureChange(state.gestureOptions[it].key) })
+                        val triIndex = state.gestureOptions
+                            .indexOfFirst { it.key == state.tripleGestureKey }.coerceAtLeast(0)
+                        MistSliderRow(
+                            title = "三击操作",
+                            valueText = state.gestureOptions.getOrNull(triIndex)?.label ?: "",
+                            steps = state.gestureOptions.size,
+                            index = triIndex,
+                            onChange = { cb.onTripleGestureChange(state.gestureOptions[it].key) }
+                        )
                     }
                     MistField(MistFieldSpec("三击时执行的任务", state.tripleTask, cb.onTripleTaskChange))
                     state.savedAutomations.take(3).forEach { rule ->
@@ -963,24 +1004,24 @@ internal class MistNightTheme : JarvisThemeModule {
                     Column(verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space5)) {
                         SectionHeader("连接")
                         MistSectionCard(modifier = Modifier.fillMaxWidth(),
-                    contentPadding = JarvisSpacing.space5) {
+                    contentPadding = JarvisSpacing.space4) {
                     SettingSwitchRow("启用远程网页控制台", state.serverRunning,
                         onCheckedChange = { enabled -> if (enabled) cb.onStartServer() else cb.onStopServer() },
                         subtitle = "默认关闭；只允许已配对的浏览器提交任务")
                     if (state.pairingCode.isNotBlank()) {
                         NoticeLine("一次性配对码：" + state.pairingCode, tone = NoticeTone.SUCCESS)
-                        JarvisIconRow(Modifier.fillMaxWidth().heightIn(min = JarvisSize.denseRowHeight)) {
-                            JarvisIconAction(Icons.Default.ContentCopy, "复制配对码",
-                                onClick = { cb.onCopyPairingCode() })
-                            JarvisIconAction(Icons.Default.LinkOff, "撤销配对",
-                                onClick = { cb.onRevokePairing() }, tone = JarvisActionTone.DANGER)
+                        MistActionFlow {
+                            MistLabeledAction(Icons.Default.ContentCopy, "复制配对码",
+                                { cb.onCopyPairingCode() })
+                            MistLabeledAction(Icons.Default.LinkOff, "撤销配对",
+                                { cb.onRevokePairing() }, JarvisActionTone.DANGER)
                         }
                     }
-                    JarvisIconRow(Modifier.fillMaxWidth().heightIn(min = JarvisSize.denseRowHeight)) {
-                        JarvisIconAction(Icons.Default.QrCode2, "生成配对码",
-                            onClick = { cb.onNewPairingCode() }, tone = JarvisActionTone.ACCENT)
-                        JarvisIconAction(Icons.Default.Refresh, "刷新地址",
-                            onClick = { cb.onRefreshRemoteUrls() })
+                    MistActionFlow {
+                        MistLabeledAction(Icons.Default.QrCode2, "生成配对码",
+                            { cb.onNewPairingCode() }, JarvisActionTone.ACCENT)
+                        MistLabeledAction(Icons.Default.Refresh, "刷新地址",
+                            { cb.onRefreshRemoteUrls() })
                     }
                     state.remoteUrls.forEach { NoticeLine(it) }
                     SettingSwitchRow("允许远程设备调用本机能力", state.remoteDeviceControl,
@@ -992,7 +1033,7 @@ internal class MistNightTheme : JarvisThemeModule {
                     Column(verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space5)) {
                         SectionHeader("维护")
                         MistSectionCard(modifier = Modifier.fillMaxWidth(),
-                    contentPadding = JarvisSpacing.space5) {
+                    contentPadding = JarvisSpacing.space4) {
                     if (state.checkingTools) {
                         JarvisLoading("正在检查工具路径")
                     } else {
@@ -1013,45 +1054,52 @@ internal class MistNightTheme : JarvisThemeModule {
                                 subtitle + " · " + source
                             },
                             trailing = if (tool.installed) null else ({
-                                JarvisIconAction(Icons.Default.Download, "安装 " + tool.name,
-                                    onClick = { cb.onInstallTool(detail?.id ?: tool.name) })
+                                // 单个下载箭头看不出是干什么的，换成带文字的方框。
+                                MistLabeledAction(Icons.Default.Download, "安装",
+                                    { cb.onInstallTool(detail?.id ?: tool.name) })
                             })
                         )
                     }
                     if (state.toolNotice.isNotBlank()) NoticeLine(state.toolNotice)
-                    JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
+                    JarvisDivider(Modifier.padding(vertical = 3.dp))
                     ListRow(title = "社区插件", subtitle = state.plugins.size.toString() + " 个已安装",
                         trailing = {
                             if (state.pluginBusy) {
                                 JarvisLoading("处理中")
                             } else {
-                                JarvisIconAction(Icons.Default.Refresh, "刷新插件列表",
-                                    onClick = { cb.onRefreshPlugins() })
+                                MistLabeledAction(Icons.Default.Refresh, "刷新",
+                                    { cb.onRefreshPlugins() })
                             }
                         })
                     state.plugins.forEach { plugin ->
                         SettingSwitchRow(title = plugin.name, checked = plugin.enabled,
                             subtitle = plugin.version + " · " + plugin.tools.size.toString() + " 个工具",
                             onCheckedChange = { enabled -> cb.onTogglePlugin(plugin.id, enabled) })
-                        JarvisIconAction(Icons.Default.Delete, "卸载 " + plugin.name,
-                            onClick = { cb.onUninstallPlugin(plugin.id) }, tone = JarvisActionTone.DANGER)
+                        MistActionFlow {
+                            MistLabeledAction(Icons.Default.Delete, "卸载 " + plugin.name,
+                                { cb.onUninstallPlugin(plugin.id) }, JarvisActionTone.DANGER)
+                        }
                     }
                     if (state.pluginNotice.isNotBlank()) NoticeLine(state.pluginNotice)
                     MistField(MistFieldSpec("粘贴插件草稿（JSON 或清单文本）", pluginDraft,
-                        { pluginDraft = it }, 3))
-                    JarvisIconAction(Icons.Default.Extension, "安装插件",
-                        onClick = {
-                            cb.onInstallPlugin(pluginDraft)
-                            pluginDraft = ""
-                        },
-                        enabled = pluginDraft.isNotBlank(),
-                        tone = JarvisActionTone.ACCENT)
-                    JarvisDivider(Modifier.padding(vertical = JarvisSpacing.space3))
+                        { pluginDraft = it }, 2))
+                    MistActionFlow {
+                        MistLabeledAction(
+                            Icons.Default.Extension, "安装插件",
+                            onClick = {
+                                cb.onInstallPlugin(pluginDraft)
+                                pluginDraft = ""
+                            },
+                            tone = JarvisActionTone.ACCENT,
+                            enabled = pluginDraft.isNotBlank()
+                        )
+                    }
+                    JarvisDivider(Modifier.padding(vertical = 3.dp))
                     ListRow(title = "操作记忆",
                         subtitle = state.memoryStatus.ifBlank { "首次成功后学习，后续优先复用" },
                         trailing = {
-                            JarvisIconAction(Icons.Default.Refresh, "刷新操作记忆",
-                                onClick = { cb.onRefreshMemory() })
+                            MistLabeledAction(Icons.Default.Refresh, "刷新",
+                                { cb.onRefreshMemory() })
                         })
                     state.memoryEntries.forEach { entry ->
                         ListRow(title = entry.title,
@@ -1085,7 +1133,7 @@ private fun MistMessageCard(
     val isUser = message.role == ChatMessageRole.USER
     val lastUserId = state.messages.lastOrNull { it.role == ChatMessageRole.USER }?.id
     JarvisCard(modifier = Modifier.fillMaxWidth(),
-        contentPadding = JarvisSpacing.space5,
+        contentPadding = JarvisSpacing.space4,
         containerColor = scheme.surface.copy(
             alpha = if (isUser) MistGlass.BUBBLE_ME else MistGlass.CARD
         ),
@@ -1163,7 +1211,7 @@ private fun MistComposer(
     val motionOn = rememberMistMotionEnabled()
     val sendEnabled = !sending && draft.isNotBlank()
     JarvisCard(modifier = Modifier.fillMaxWidth(),
-        contentPadding = JarvisSpacing.space5,
+        contentPadding = JarvisSpacing.space4,
         containerColor = scheme.surface.copy(alpha = MistGlass.COMPOSER),
         border = BorderStroke(JarvisElevation.level1, scheme.outlineVariant.copy(alpha = 0.5f))) {
         Column(verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space3)) {
@@ -1341,7 +1389,7 @@ private fun MistWorkspaceForm(
     val clean = name.trim()
     val scheme = MaterialTheme.colorScheme
     JarvisCard(modifier = Modifier.fillMaxWidth(),
-        contentPadding = JarvisSpacing.space5,
+        contentPadding = JarvisSpacing.space4,
         border = BorderStroke(JarvisElevation.level1, scheme.outlineVariant)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(artwork.avatar), null,
@@ -1617,6 +1665,48 @@ private fun MistChipRow(items: List<String>, selectedIndex: Int, onSelect: (Int)
 }
 
 /**
+ * 一体化滑块行：左侧标题 + 右侧当前值，下面直接接滑块与演示。
+ *
+ * 设置页原来写成「ListRow 一行 + 独立控件一行」，一行标题占满整行、中间还塞 16dp 空档，
+ * 整页就是被这种两段式撑开的。合并之后一档只占一块，值也不用去下方找。
+ */
+@Composable
+private fun MistSliderRow(
+    title: String,
+    valueText: String,
+    steps: Int,
+    index: Int,
+    onChange: (Int) -> Unit,
+    preview: (@Composable (Int) -> Unit)? = null
+) {
+    if (steps <= 1) return
+    val scheme = MaterialTheme.colorScheme
+    val safeIndex = index.coerceIn(0, steps - 1)
+    Column(Modifier.fillMaxWidth().padding(vertical = JarvisSpacing.space2)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = JarvisType.titleItem, color = scheme.onSurface,
+                modifier = Modifier.weight(1f))
+            Text(valueText, style = JarvisType.bodyMeta, color = scheme.primary, maxLines = 1)
+        }
+        Slider(
+            value = safeIndex.toFloat(),
+            onValueChange = { onChange(it.roundToInt().coerceIn(0, steps - 1)) },
+            valueRange = 0f..(steps - 1).toFloat(),
+            steps = (steps - 2).coerceAtLeast(0),
+            colors = SliderDefaults.colors(
+                thumbColor = scheme.primary,
+                activeTrackColor = scheme.primary.copy(alpha = 0.8f),
+                inactiveTrackColor = scheme.outlineVariant.copy(alpha = 0.45f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (preview != null) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { preview(safeIndex) }
+        }
+    }
+}
+
+/**
  * 离散档位滑块：替掉一排 chip。拖着走比逐个点更省地方，也不必读一串文字。
  * [preview] 收到实时档位下标，用来演示当前效果（点阵、真实尺寸圆、明暗图标）。
  */
@@ -1856,7 +1946,7 @@ private fun MistHazeDivider() {
 private fun MistCard(title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
     val scheme = MaterialTheme.colorScheme
     JarvisCard(modifier = Modifier.fillMaxWidth(),
-        contentPadding = JarvisSpacing.space5,
+        contentPadding = JarvisSpacing.space4,
         containerColor = scheme.surface.copy(alpha = MistGlass.CARD),
         border = BorderStroke(JarvisElevation.level1, scheme.outlineVariant.copy(alpha = 0.55f))) {
         Text(title, style = JarvisType.titleBlock, color = scheme.onSurface)
