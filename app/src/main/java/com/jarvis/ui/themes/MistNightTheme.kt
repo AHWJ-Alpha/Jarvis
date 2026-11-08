@@ -1255,6 +1255,14 @@ private fun MistBottomBar(shell: ShellUiContext) {
     var dockWidth by remember { mutableIntStateOf(0) }
     val currentTab by rememberUpdatedState(shell.tabIndex)
     val goTab by rememberUpdatedState<(Int) -> Unit> { shell.onNavigate(it) }
+    val density = LocalDensity.current
+    val gapPx = with(density) { JarvisSpacing.space2.toPx() }
+    // 一格宽度：内容宽减去格间距后均分。
+    val itemWidthPx = if (tabs.isEmpty() || dockWidth <= 0) 0f
+    else (dockWidth - gapPx * (tabs.size - 1)) / tabs.size
+    // 选中方框的位置（格单位的连续值）：拖动时跟手，松手吸附到目标格。
+    val indicatorPos = if (settling) settle.value
+    else currentTab - (if (itemWidthPx > 0f) drag / itemWidthPx else 0f)
     Row(
         Modifier.fillMaxWidth()
             .padding(
@@ -1291,25 +1299,25 @@ private fun MistBottomBar(shell: ShellUiContext) {
                 ),
                 JarvisShapes.pill
             )
-            .onSizeChanged { dockWidth = it.width }
-            // 跟手拖动：内容骑在 dragOffset 上平移，松手弹回并把最近的格子切成当前页。
+            // 跟手拖动的是**选中方框**，图标本身不动（用户要求：
+            // 滑的是那个高亮框，不是整条 dock 平移）。
             .draggable(
                 orientation = Orientation.Horizontal,
                 state = rememberDraggableState { delta -> drag += delta },
                 onDragStarted = { settling = false },
                 onDragStopped = {
-                    val itemWidth = if (tabs.isEmpty() || dockWidth == 0) 1f
-                    else dockWidth.toFloat() / tabs.size
-                    // 向左拖 drag 为负 → 目标页号更大。
-                    // 一次滑动最多切一格：快速划 600px 会算出 2 格以上，跨两屏反而难对上。
-                    val moved = (drag / itemWidth).roundToInt().coerceIn(-1, 1)
-                    val target = (currentTab - moved).coerceIn(0, tabs.lastIndex)
-                    val from = drag
+                    val slid = if (tabs.isEmpty() || itemWidthPx <= 0f) 0
+                    else (drag / itemWidthPx).roundToInt().coerceIn(-1, 1)
+                    val target = (currentTab - slid).coerceIn(0, tabs.lastIndex)
+                    val from = indicatorPos
                     scope.launch {
                         settle.snapTo(from)
                         settling = true
                         drag = 0f
-                        settle.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 380f))
+                        settle.animateTo(
+                            target.toFloat(),
+                            spring(dampingRatio = 0.7f, stiffness = 420f)
+                        )
                         settling = false
                     }
                     if (target != currentTab) goTab(target)
@@ -1319,10 +1327,29 @@ private fun MistBottomBar(shell: ShellUiContext) {
                 horizontal = JarvisSpacing.space2,
                 vertical = if (imeVisible) 0.dp else JarvisSpacing.space2
             )
-            .height(JarvisSize.bottomBarHeight),
+            .height(JarvisSize.bottomBarHeight)
+            // 量最内层宽度：选中方框的格宽由它均分得出。
+            .onSizeChanged { dockWidth = it.width },
         horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space2),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // 选中方框先画、图标后画：滑动时只有方框在动，四个图标始终待在原位。
+        Box(Modifier.weight(1f).fillMaxHeight()) {
+            if (itemWidthPx > 0f) {
+                Box(
+                    Modifier
+                        .offset { IntOffset((indicatorPos * itemWidthPx).roundToInt(), 0) }
+                        .width(with(density) { itemWidthPx.toDp() })
+                        .fillMaxHeight()
+                        .clip(JarvisShapes.pill)
+                        .background(scheme.primaryContainer)
+                )
+            }
+            Row(
+                Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(JarvisSpacing.space2),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
         tabs.forEachIndexed { index, tab ->
             val active = !tab.opensFloating && index == shell.tabIndex
             // 按下放大：液态玻璃那种弹性反馈。
@@ -1337,16 +1364,12 @@ private fun MistBottomBar(shell: ShellUiContext) {
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    // 整条内容跟着手指横移，松手弹回原位。
-                    .offset {
-                        IntOffset((if (settling) settle.value else drag).roundToInt(), 0)
-                    }
+                    // 图标本身不横移，只做按下/选中的弹性缩放。
                     .graphicsLayer {
                         scaleX = tabScale
                         scaleY = tabScale
                     }
                     .clip(JarvisShapes.pill)
-                    .background(if (active) scheme.primaryContainer else Color.Transparent)
                     .clickable(
                         interactionSource = pressSource,
                         indication = null,
@@ -1367,6 +1390,8 @@ private fun MistBottomBar(shell: ShellUiContext) {
                 Spacer(Modifier.height(JarvisSpacing.space2))
                 Box(Modifier.size(4.dp).clip(JarvisShapes.pill)
                     .background(if (active) scheme.primary else Color.Transparent))
+            }
+        }
             }
         }
     }

@@ -267,35 +267,6 @@ private fun ApplySystemBarAppearance(module: JarvisThemeModule) {
     }
 }
 
-/**
- * 抽屉展开时的「左滑收起」：在面板上向左拖过 [threshold] 就关闭。
- *
- * 只观察不消费，面板里的列表照常滚动；方向锁定（水平压过垂直两倍）避免竖向滚动误关。
- */
-private fun Modifier.drawerSwipeClose(
-    enabled: Boolean,
-    threshold: Float,
-    onClose: () -> Unit
-): Modifier = if (!enabled) this else this.pointerInput(enabled, threshold) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        var dx = 0f
-        var dy = 0f
-        var fired = false
-        while (true) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) break
-            dx += change.positionChange().x
-            dy += change.positionChange().y
-            if (!fired && dx < -threshold && abs(dx) > abs(dy) * 2f) {
-                fired = true
-                onClose()
-            }
-        }
-    }
-}
-
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -538,12 +509,7 @@ private fun ShellSwipeDrawer(
         scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
         drawerContent = {
             // 面板用不透明的 surface 与 drawerContent 同色，避免右滑过程中抽屉背后透出内容。
-            // 展开状态下在面板上左滑即可收起；点右侧遮罩由 M3 自己处理。
-            Box(
-                Modifier.drawerSwipeClose(open, closeThreshold) { onOpenChange(false) }
-            ) {
-                ShellDrawerPanel(drawerContent, pageBackground, MaterialTheme.colorScheme.surface)
-            }
+            ShellDrawerPanel(drawerContent, pageBackground, MaterialTheme.colorScheme.surface)
         },
         content = {
             Box(Modifier.fillMaxSize()) {
@@ -588,9 +554,35 @@ private fun ShellSwipeDrawer(
             }
         }
     )
-    // 抽屉展开时，面板右侧的空白随手一点就收起。
-    // M3 自带的 scrim 点击在本版本没生效（实测点右侧毫无反应），这里补一层等宽遮罩。
     if (open) {
+        // ① 左滑收起：铺满全屏、只观察不消费。
+        //    之前挂在抽屉面板上，能不能触发取决于起手落在面板内还是遮罩上，
+        //    面板里的列表一滚就把事件带走了——这就是「有时候左滑没反应」。
+        //    现在从屏幕任何位置向左划都能收起，面板内的列表照常滚动。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(closeThreshold) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var dx = 0f
+                        var dy = 0f
+                        var fired = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            dx += change.positionChange().x
+                            dy += change.positionChange().y
+                            if (!fired && dx < -closeThreshold && abs(dx) > abs(dy) * 1.5f) {
+                                fired = true
+                                onOpenChange(false)
+                            }
+                        }
+                    }
+                }
+        )
+        // ② 面板右侧空白点击收起（M3 自带 scrim 点击在本版本没反应，补一层）。
         Box(
             Modifier
                 .fillMaxSize()
