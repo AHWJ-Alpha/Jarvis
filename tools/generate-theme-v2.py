@@ -28,7 +28,7 @@ MODEL = "sdxl\\pornmasterPro_noobV02VAE.safetensors [0903315a07]"
 #   curl -s -X POST -H "Content-Type: application/json" \
 #        -d '{"sd_model_checkpoint":"sdxl\\kohaku-xl-epsilon-rev1.safetensors [516047db97]"}' \
 #        http://127.0.0.1:7861/sdapi/v1/options
-SAMPLER, SCHEDULER, STEPS, CFG = "DPM++ 2M", "Karras", 32, 6.0
+SAMPLER, SCHEDULER, STEPS, CFG = "DPM++ 2M", "Karras", 40, 6.0
 BASE_SEED = 270601
 BOOT_WAIT = 180
 # Face/detail LoRA. Opt-in per theme through spec["lora"], and the tag has to be built inside
@@ -66,7 +66,9 @@ MIST_NEGATIVE = (
     "worst quality, low quality, blurry, bad anatomy, bad hands, extra limbs, duplicate person, "
     "photorealistic, 3d render, photograph, abstract shapes, faceless, text, letters, logo, "
     "watermark, signature, ui, interface, split screen, collage, border, frame, cluttered left "
-    "side, nude, nipples, genital, sex act, child, loli, minor, chibi"
+    "side, nude, nipples, genital, sex act, child, loli, minor, chibi, stiff pose, rigid posture, "
+    "static doll standing, lifeless eyes, flat dull lighting, washed out colors, jpeg artifacts, "
+    "heavy compression, muddy soft details, out of focus"
 )
 # The UI overlays a surface-fading scrim on the left ~63% of the banner, so the subject
 # must sit on the right and the left must stay quiet.
@@ -108,7 +110,7 @@ TEXTURE_NEGATIVE_LIGHT = (
 # frame and cropping it throws away VAE work on this 8GB card for pixels that get discarded.
 SIZES = {"banner": ((1536, 640), (1536, 640)), "avatar": ((768, 768), (512, 512)),
          "texture": ((768, 768), (512, 512))}
-QUALITY = {"banner": 82, "avatar": 85, "texture": 78}
+QUALITY = {"banner": 90, "avatar": 92, "texture": 78}
 BUDGET = {"banner": 220_000, "avatar": 80_000, "texture": 120_000}
 
 THEMES = [
@@ -173,19 +175,21 @@ THEMES = [
          style_gen="v3", lora=LORA_TAG, negative=MIST_NEGATIVE,
          # Character-led banner: the user reads this one first, so the face and expression carry the
          # frame while the composition prefixes still pin her to the right third.
-         banner="one adult anime woman standing at a tall window on the right side of the frame, "
-                "turning back to glance at the viewer over her shoulder with a slow heavy-lidded "
-                "alluring gaze and lips softly parted, natural relaxed posture with believable "
-                "fabric folds, a loose oversized silk shirt slipping off one shoulder, long dark "
-                "hair falling across her cheek, sheer curtain drifting in the foreground, cool "
-                "mist-blue and lavender-grey night tones harmonised with deep blue-violet, soft "
-                "misty ambient light, the left half is plain empty darkness with no detail",
-         avatar="close-up portrait of one adult anime woman with long dark hair looking back at "
-                "the viewer over her shoulder, languid alluring heavy-lidded gaze with lips "
-                "softly parted, natural believable anatomy, silk slip dress with thin straps "
-                "slipping off one shoulder, warm lamp rim light along her bare shoulder and "
-                "collarbone against cool mist-blue and lavender-grey night bokeh, soft misty "
-                "light, glistening skin",
+         banner="one adult anime woman caught mid-stretch against a tall window on the right "
+                "side of the frame, one arm raised pressing flat against the glass, torso "
+                "twisting into a lithe S-curve, her loose oversized silk shirt sliding down her "
+                "arm off one shoulder, long dark hair swinging mid-motion with the sheer curtain "
+                "sweeping around her, looking back at the viewer over her shoulder with a slow "
+                "heavy-lidded alluring gaze and lips softly parted, dynamic fabric folds in "
+                "motion, cool mist-blue and lavender-grey night tones harmonised with deep "
+                "blue-violet, soft misty ambient light, ultra-detailed sharp crisp linework, "
+                "the left half is plain empty darkness with no detail",
+         avatar="close-up portrait of one adult anime woman mid-hair-toss, head tilted back "
+                "with her long dark hair swinging in motion, one hand threading up through her "
+                "hair, languid alluring heavy-lidded gaze with lips softly parted, silk slip "
+                "dress strap sliding down her arm, warm lamp rim light along her bare shoulder "
+                "and collarbone against cool mist-blue and lavender-grey night bokeh, soft "
+                "misty light, glistening skin, ultra-detailed sharp crisp linework",
          texture="dark teal blue grain noise texture, fine film grain, faint mist shimmer, "
                  "very subtle grain",
          no_native_tiling=True),

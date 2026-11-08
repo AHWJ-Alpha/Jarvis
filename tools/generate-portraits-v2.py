@@ -65,9 +65,10 @@ BOUNDARY_POSITIVE = (
 THEME_BOUNDARY_POSITIVE = {
     "mist_night": ("one adult woman in her late twenties, mature adult character design, narrow jaw "
                    "and adult face proportions, small head relative to shoulders, elegant high-end "
-                   "alluring mood, refined and never cheap, natural believable anatomy and candid "
-                   "relaxed pose, harmonious cool mist-blue and lavender-grey palette with soft "
-                   "misty ambient light"),
+                   "alluring mood, refined and never cheap, natural believable anatomy and dynamic "
+                   "expressive pose full of movement, hair and fabric in motion, ultra-detailed "
+                   "sharp crisp linework, high-fidelity shading, harmonious cool mist-blue and "
+                   "lavender-grey palette with soft misty ambient light"),
 }
 THEME_NEGATIVE = {
     "mist_night": v2.MIST_NEGATIVE,
@@ -112,17 +113,17 @@ TASK_WIDE_COMPOSITION = (
 
 
 KINDS = {
-    "portrait_room": dict(gen=(768, 1024), final=(768, 1024), quality=84, budget=260_000,
+    "portrait_room": dict(gen=(768, 1024), final=(768, 1024), quality=90, budget=260_000,
                           composition=ROOM_COMPOSITION, vertical=True),
-    "portrait_header": dict(gen=(1536, 640), final=(1536, 640), quality=82, budget=220_000,
+    "portrait_header": dict(gen=(1536, 640), final=(1536, 640), quality=90, budget=220_000,
                             composition=HEADER_COMPOSITION, vertical=False),
-    "scene_a": dict(gen=(768, 1024), final=(768, 1024), quality=84, budget=260_000,
+    "scene_a": dict(gen=(768, 1024), final=(768, 1024), quality=90, budget=260_000,
                     composition=SCENE_COMPOSITION, vertical=True),
-    "scene_b": dict(gen=(768, 1024), final=(768, 1024), quality=84, budget=260_000,
+    "scene_b": dict(gen=(768, 1024), final=(768, 1024), quality=90, budget=260_000,
                     composition=CLOSEUP_COMPOSITION, vertical=True),
-    "thumb": dict(gen=(768, 768), final=(512, 512), quality=85, budget=80_000,
+    "thumb": dict(gen=(768, 768), final=(512, 512), quality=92, budget=80_000,
                   composition=THUMB_COMPOSITION, vertical=False),
-    "task_wide": dict(gen=(1536, 640), final=(1536, 640), quality=82, budget=220_000,
+    "task_wide": dict(gen=(1536, 640), final=(1536, 640), quality=90, budget=220_000,
                       composition=TASK_WIDE_COMPOSITION, vertical=False),
 }
 KIND_ORDER = ("portrait_room", "portrait_header", "scene_a", "scene_b", "thumb", "task_wide")
@@ -295,34 +296,40 @@ CHARACTERS = {
     ),
     "mist_night": dict(
         mood="misty night, silk slip and sheer robe, languid alluring glance",
-        room="an adult woman with long dark hair kneeling on the edge of a bed in a silk pajama "
-             "set, the top slipping off one shoulder, she turns back to glance at the viewer over "
-             "her shoulder with a slow heavy-lidded gaze, one hand braced on the rumpled sheets, "
-             "warm bedside lamp rim light along her bare shoulder and collarbone, cool mist-blue "
-             "window light, sheer curtain and drifting haze behind her",
-        header="the same adult woman leaning against a tall window on the right side of the frame, "
-               "medium shot from the waist up, an oversized silk shirt unbuttoned and slipping off "
-               "one shoulder, one hand raised to tuck hair behind her ear, she glances at the "
-               "viewer with a heavy-lidded alluring look, warm lamp rim light along her cheek and "
-               "collarbone, sheer curtain drifting, cool mist-blue night with faint fog filling "
-               "the quiet left side",
-        scene_a="the same adult woman sitting on the floor by a tall window in a dim misty room, "
-                "knees drawn up, chin resting on her hand, looking at the viewer with a slow "
-                "lingering gaze, a sheer robe slipped off one shoulder over a silk slip dress, "
-                "warm lamp glow behind her against cool blue night light, drifting haze",
-        scene_b="close-up of the same adult woman's face half turned toward the viewer, wet strands "
-                "of dark hair clinging to her cheek and neck, a slow heavy-lidded gaze with lips "
-                "softly parted, bare shoulder and collarbone catching warm lamp light, cool "
-                "mist-blue bokeh",
-        thumb="head and shoulders of the same adult woman, face centred and large, long dark hair "
-              "with lamplight along it, a knowing half smile and a slow alluring gaze, one silk "
-              "slip strap slipping off her shoulder, plain deep teal-blue background",
-        task="two adult women in a misty night room: the one on the right with long dark hair in "
-             "a silk slip dress with a thin strap slipping off one shoulder, looking at the "
-             "viewer with a slow heavy-lidded alluring gaze; the one on the left with short "
-             "hair in an oversized unbuttoned silk shirt turned slightly toward her companion, "
-             "natural relaxed posture, warm lamp rim light along their bare shoulders and "
-             "collarbones, cool mist-blue window light and sheer curtain behind them",
+        room="an adult woman with long dark hair caught mid-movement kneeling up on the edge of "
+             "a bed in a silk pajama set, one hand braced on the rumpled sheets, back arched as "
+             "she whips around to look back at the viewer over her shoulder with a slow "
+             "heavy-lidded alluring gaze, the top slipping off one shoulder, hair sweeping with "
+             "the motion, warm bedside lamp rim light along her bare shoulder and collarbone, "
+             "cool mist-blue window light, sheer curtain and drifting haze behind her",
+        header="the same adult woman stretched up against a tall window on the right side of "
+               "the frame, one palm flat on the glass above her head, back arched and torso "
+               "elongated, medium shot from the waist up, an oversized silk shirt unbuttoned and "
+               "sliding down her arm off one shoulder, she glances back at the viewer with a "
+               "heavy-lidded alluring look mid-hair-tuck, hair swinging, warm lamp rim light "
+               "along her cheek and collarbone, sheer curtain drifting, cool mist-blue night "
+               "with faint fog filling the quiet left side",
+        scene_a="the same adult woman sitting on the floor by a tall window in a dim misty "
+                "room, one knee drawn up, torso twisted in motion as she reaches one hand toward "
+                "the viewer, a sheer robe slipped off one shoulder over a silk slip dress, hair "
+                "mid-swing, a slow lingering alluring gaze, warm lamp glow behind her against "
+                "cool blue night light, drifting haze",
+        scene_b="close-up of the same adult woman's face tossed back mid-motion toward the "
+                "viewer, wet strands of dark hair swinging across her cheek and neck, lips parted "
+                "in a slow heavy-lidded alluring gaze, bare shoulder and collarbone catching "
+                "warm lamp light, flying hair strands with motion, cool mist-blue bokeh",
+        thumb="head and shoulders of the same adult woman mid-hair-toss with long dark hair "
+              "swinging through the air, face centred and large, a knowing half smile and a slow "
+              "alluring gaze, one hand raised near her collarbone, one silk slip strap slipping "
+              "off her shoulder, plain deep teal-blue background",
+        task="two adult women in a misty night room caught mid-motion: the one on the right "
+             "with long dark hair arching back with a laugh, her silk slip strap sliding down "
+             "her arm and hair sweeping through the air, looking at the viewer with a slow "
+             "heavy-lidded alluring gaze; the one on the left with short hair in an oversized "
+             "unbuttoned silk shirt leaning in toward her companion with one hand reaching to "
+             "brush her chin, both caught mid-movement with fabric folds in motion, warm lamp "
+             "rim light along their bare shoulders and collarbones, cool mist-blue window light "
+             "and sheer curtain drifting behind them",
     ),
 }
 
@@ -588,12 +595,14 @@ def build(spec, index, kinds, force, offline=False, seed_offset=0):
         if kind == "task_wide":
             # Q1=C: one wide two-person render feeds both orientations. The portrait card takes a
             # fixed right-third crop (the composition puts that woman at x=0.75), so the only
-            # transformation is a crop -- never a stretch.
-            tall = art.crop((912, 0, 1392, 640))
+            # transformation is a crop -- never a stretch. art is the hires result (1920x800),
+            # so the right third is x=1280..1920 -- never the 1536-wide gen space. y starts at 95:
+            # the right woman's face begins at y~100 and y0-95 is empty wall ("a big block" in review).
+            tall = art.crop((1280, 95, 1920, 800))
             tall_path = RES / ("theme_%s_task_tall.webp" % spec["id"])
             tq, tsize = v2.save_budgeted(tall, tall_path, 84, 160_000)
             tall_entry = dict(entry)
-            tall_entry.update({"size": [480, 640],
+            tall_entry.update({"size": [640, 705],
                                "source": str(source.relative_to(ROOT)),
                                "output": str(tall_path.relative_to(ROOT)),
                                "bytes": tsize, "webp_quality": tq,
@@ -602,7 +611,7 @@ def build(spec, index, kinds, force, offline=False, seed_offset=0):
                                       "text_band_verdict": "not required: no overlaid text",
                                       "boundary": "pending visual review"}})
             images["task_tall"] = tall_entry
-            print("  %s 480x640 %dKB q%d crop-right-third" % (tall_path.name,
+            print("  %s 640x705 %dKB q%d crop-right-third" % (tall_path.name,
                                                               round(tsize / 1024), tq), flush=True)
     return images
 

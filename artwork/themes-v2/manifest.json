@@ -4,7 +4,7 @@
   "generator": "tools/generate-theme-v2.py",
   "model": "sdxl\\pornmasterPro_noobV02VAE.safetensors [0903315a07]",
   "sampler": "DPM++ 2M Karras",
-  "steps": 32,
+  "steps": 40,
   "cfg_scale": 6.0,
   "available_models": [
     "sd1.5\\anything-v5.safetensors [7f96a1a9ca]",
@@ -40,14 +40,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             1536,
             640
           ],
           "source": "artwork\\themes-v2\\deep_night\\banner.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_deep_night_banner.webp",
-          "bytes": 20692,
-          "webp_quality": 82,
+          "bytes": 31768,
+          "webp_quality": 90,
           "saliency_centroid": 0.492,
           "flipped_for_right_bias": false,
           "style_generation": "v2"
@@ -67,14 +70,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             512,
             512
           ],
           "source": "artwork\\themes-v2\\deep_night\\avatar.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_deep_night_avatar.webp",
-          "bytes": 17838,
-          "webp_quality": 85,
+          "bytes": 25850,
+          "webp_quality": 92,
           "style_generation": "v1"
         },
         "texture": {
@@ -119,8 +125,8 @@
           ],
           "source": "artwork\\themes-v2\\deep_night\\portrait_room.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_deep_night_portrait_room.webp",
-          "bytes": 31560,
-          "webp_quality": 84,
+          "bytes": 42732,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state, one of three rotating illustrations",
             "rotation_group": [
@@ -141,11 +147,11 @@
           "style_generation": "v2",
           "qa": {
             "region": {
-              "mean": 26.0,
+              "mean": 25.9,
               "stddev": 23.8
             },
             "text_band": {
-              "mean": 20.2,
+              "mean": 20.1,
               "stddev": 11.2
             },
             "width": 768,
@@ -154,8 +160,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": true,
             "text_band_verdict": "measured",
-            "boundary": "pass: adult, fitted turtleneck + coat, only chest line implied; no skin exposure",
-            "rejected_attempts": 4
+            "boundary": "pending visual review"
           }
         },
         "portrait_header": {
@@ -175,8 +180,8 @@
           ],
           "source": "artwork\\themes-v2\\deep_night\\portrait_header.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_deep_night_portrait_header.webp",
-          "bytes": 13742,
-          "webp_quality": 82,
+          "bytes": 27074,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "settings header illustration",
             "max_height_dp": 140,
@@ -203,8 +208,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": true,
             "text_band_verdict": "measured",
-            "boundary": "pass: full coat, silhouette at railing; no exposure, no lewd framing",
-            "rejected_attempts": 2
+            "boundary": "pending visual review"
           },
           "subject_centroid_before": 0.494,
           "subject_shift_px": 409,
@@ -227,8 +231,8 @@
           ],
           "source": "artwork\\themes-v2\\deep_night\\scene_a.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_deep_night_scene_a.webp",
-          "bytes": 23134,
-          "webp_quality": 84,
+          "bytes": 35524,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 1",
             "rotation_group": [
@@ -261,8 +265,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": true,
             "text_band_verdict": "measured",
-            "boundary": "pass: seated figure in duffel coat, hands and face only; nothing exposed",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           }
         },
         "scene_b": {
@@ -282,8 +285,8 @@
           ],
           "source": "artwork\\themes-v2\\deep_night\\scene_b.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_deep_night_scene_b.webp",
-          "bytes": 42450,
-          "webp_quality": 84,
+          "bytes": 62150,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 2",
             "rotation_group": [
@@ -303,7 +306,7 @@
           "style_generation": "v2",
           "qa": {
             "region": {
-              "mean": 49.7,
+              "mean": 49.6,
               "stddev": 32.1
             },
             "text_band": {
@@ -316,8 +319,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": null,
             "text_band_verdict": "not required: no overlaid text",
-            "boundary": "pass: face close-up, high collar zipped to throat, shoulders covered",
-            "rejected_attempts": 1
+            "boundary": "pending visual review"
           }
         },
         "thumb": {
@@ -337,8 +339,8 @@
           ],
           "source": "artwork\\themes-v2\\deep_night\\thumb.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_deep_night_thumb.webp",
-          "bytes": 23002,
-          "webp_quality": 85,
+          "bytes": 36570,
+          "webp_quality": 92,
           "ui_budget": {
             "usage": "small icon for conversation / workspace cards",
             "max_height_dp": 72,
@@ -365,8 +367,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": null,
             "text_band_verdict": "not required: no overlaid text",
-            "boundary": "pass: head-and-shoulders, navy collar, level gaze; clothed adult face",
-            "rejected_attempts": 1
+            "boundary": "pending visual review"
           }
         }
       },
@@ -398,14 +399,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             1536,
             640
           ],
           "source": "artwork\\themes-v2\\sakura_night\\banner.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_sakura_night_banner.webp",
-          "bytes": 63010,
-          "webp_quality": 82,
+          "bytes": 92386,
+          "webp_quality": 90,
           "saliency_centroid": 0.518,
           "flipped_for_right_bias": false,
           "style_generation": "v1"
@@ -425,14 +429,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             512,
             512
           ],
           "source": "artwork\\themes-v2\\sakura_night\\avatar.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_sakura_night_avatar.webp",
-          "bytes": 33094,
-          "webp_quality": 85,
+          "bytes": 45636,
+          "webp_quality": 92,
           "style_generation": "v1"
         },
         "texture": {
@@ -477,8 +484,8 @@
           ],
           "source": "artwork\\themes-v2\\sakura_night\\portrait_room.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_sakura_night_portrait_room.webp",
-          "bytes": 28598,
-          "webp_quality": 84,
+          "bytes": 42212,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state, one of three rotating illustrations",
             "rotation_group": [
@@ -512,8 +519,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": true,
             "text_band_verdict": "measured",
-            "boundary": "pass: blazer + scarf + long coat, profile glance over shoulder; clothed",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           }
         },
         "portrait_header": {
@@ -533,8 +539,8 @@
           ],
           "source": "artwork\\themes-v2\\sakura_night\\portrait_header.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_sakura_night_portrait_header.webp",
-          "bytes": 11722,
-          "webp_quality": 82,
+          "bytes": 19458,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "settings header illustration",
             "max_height_dp": 140,
@@ -552,7 +558,7 @@
               "stddev": 5.4
             },
             "text_band": {
-              "mean": 18.4,
+              "mean": 18.3,
               "stddev": 4.7
             },
             "width": 1536,
@@ -561,8 +567,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": true,
             "text_band_verdict": "measured",
-            "boundary": "pass: uniformed figure at corridor railing, back turned; clothed",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           },
           "subject_centroid_before": 0.579,
           "subject_shift_px": 278,
@@ -585,8 +590,8 @@
           ],
           "source": "artwork\\themes-v2\\sakura_night\\scene_a.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_sakura_night_scene_a.webp",
-          "bytes": 34234,
-          "webp_quality": 84,
+          "bytes": 52690,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 1",
             "rotation_group": [
@@ -619,8 +624,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": false,
             "text_band_verdict": "measured",
-            "boundary": "pass: buttoned school blazer with sailor collar, walking; fully clothed",
-            "rejected_attempts": 1
+            "boundary": "pending visual review"
           }
         },
         "scene_b": {
@@ -640,8 +644,8 @@
           ],
           "source": "artwork\\themes-v2\\sakura_night\\scene_b.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_sakura_night_scene_b.webp",
-          "bytes": 29574,
-          "webp_quality": 84,
+          "bytes": 43650,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 2",
             "rotation_group": [
@@ -665,7 +669,7 @@
               "stddev": 31.6
             },
             "text_band": {
-              "mean": 35.7,
+              "mean": 35.6,
               "stddev": 32.0
             },
             "width": 768,
@@ -674,8 +678,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": null,
             "text_band_verdict": "not required: no overlaid text",
-            "boundary": "pass: shy smile, sailor collar buttoned to the throat; clothed",
-            "rejected_attempts": 1
+            "boundary": "pending visual review"
           }
         },
         "thumb": {
@@ -695,8 +698,8 @@
           ],
           "source": "artwork\\themes-v2\\sakura_night\\thumb.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_sakura_night_thumb.webp",
-          "bytes": 26942,
-          "webp_quality": 85,
+          "bytes": 42420,
+          "webp_quality": 92,
           "ui_budget": {
             "usage": "small icon for conversation / workspace cards",
             "max_height_dp": 72,
@@ -711,11 +714,11 @@
           "qa": {
             "region": {
               "mean": 110.2,
-              "stddev": 52.0
+              "stddev": 52.1
             },
             "text_band": {
               "mean": 110.2,
-              "stddev": 52.0
+              "stddev": 52.1
             },
             "width": 512,
             "height": 512,
@@ -723,8 +726,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": null,
             "text_band_verdict": "not required: no overlaid text",
-            "boundary": "pass: head centred, sailor uniform closed at collar; clothed adult face",
-            "rejected_attempts": 2
+            "boundary": "pending visual review"
           }
         }
       },
@@ -756,14 +758,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             1536,
             640
           ],
           "source": "artwork\\themes-v2\\neon_cyber\\banner.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_neon_cyber_banner.webp",
-          "bytes": 45492,
-          "webp_quality": 82,
+          "bytes": 99414,
+          "webp_quality": 90,
           "saliency_centroid": 0.48,
           "flipped_for_right_bias": false,
           "style_generation": "v1"
@@ -783,14 +788,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             512,
             512
           ],
           "source": "artwork\\themes-v2\\neon_cyber\\avatar.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_neon_cyber_avatar.webp",
-          "bytes": 25646,
-          "webp_quality": 85,
+          "bytes": 36002,
+          "webp_quality": 92,
           "style_generation": "v1"
         },
         "texture": {
@@ -860,14 +868,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             1536,
             640
           ],
           "source": "artwork\\themes-v2\\morning_bento\\banner.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_morning_bento_banner.webp",
-          "bytes": 42918,
-          "webp_quality": 82,
+          "bytes": 68314,
+          "webp_quality": 90,
           "saliency_centroid": 0.533,
           "flipped_for_right_bias": false,
           "style_generation": "v2"
@@ -887,14 +898,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             512,
             512
           ],
           "source": "artwork\\themes-v2\\morning_bento\\avatar.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_morning_bento_avatar.webp",
-          "bytes": 26136,
-          "webp_quality": 85,
+          "bytes": 37290,
+          "webp_quality": 92,
           "style_generation": "v2"
         },
         "texture": {
@@ -953,8 +967,8 @@
           ],
           "source": "artwork\\themes-v2\\morning_bento\\portrait_room.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_morning_bento_portrait_room.webp",
-          "bytes": 31328,
-          "webp_quality": 84,
+          "bytes": 44658,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state, one of three rotating illustrations",
             "rotation_group": [
@@ -976,7 +990,7 @@
           "qa": {
             "region": {
               "mean": 46.5,
-              "stddev": 9.4
+              "stddev": 9.5
             },
             "text_band": {
               "mean": 42.7,
@@ -988,8 +1002,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": true,
             "text_band_verdict": "measured",
-            "boundary": "pass: apron over shirt in kitchen; clothed, no exposure",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           }
         },
         "portrait_header": {
@@ -1009,8 +1022,8 @@
           ],
           "source": "artwork\\themes-v2\\morning_bento\\portrait_header.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_morning_bento_portrait_header.webp",
-          "bytes": 31448,
-          "webp_quality": 82,
+          "bytes": 52752,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "settings header illustration",
             "max_height_dp": 140,
@@ -1028,7 +1041,7 @@
               "stddev": 29.9
             },
             "text_band": {
-              "mean": 69.3,
+              "mean": 69.2,
               "stddev": 26.3
             },
             "width": 1536,
@@ -1037,8 +1050,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": false,
             "text_band_verdict": "measured",
-            "boundary": "pass: coat/sleeves, back three-quarter turn; clothed",
-            "rejected_attempts": 1
+            "boundary": "pending visual review"
           },
           "subject_centroid_before": 0.459,
           "subject_shift_px": -1,
@@ -1061,8 +1073,8 @@
           ],
           "source": "artwork\\themes-v2\\morning_bento\\scene_a.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_morning_bento_scene_a.webp",
-          "bytes": 56768,
-          "webp_quality": 84,
+          "bytes": 76074,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 1",
             "rotation_group": [
@@ -1083,10 +1095,10 @@
           "qa": {
             "region": {
               "mean": 47.6,
-              "stddev": 28.0
+              "stddev": 28.1
             },
             "text_band": {
-              "mean": 41.3,
+              "mean": 41.2,
               "stddev": 20.5
             },
             "width": 768,
@@ -1095,8 +1107,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": false,
             "text_band_verdict": "measured",
-            "boundary": "pass: bent over a table in apron and top, clothed; no explicit framing",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           }
         },
         "scene_b": {
@@ -1116,8 +1127,8 @@
           ],
           "source": "artwork\\themes-v2\\morning_bento\\scene_b.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_morning_bento_scene_b.webp",
-          "bytes": 54966,
-          "webp_quality": 84,
+          "bytes": 75304,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 2",
             "rotation_group": [
@@ -1137,7 +1148,7 @@
           "style_generation": "v2",
           "qa": {
             "region": {
-              "mean": 130.7,
+              "mean": 130.6,
               "stddev": 58.5
             },
             "text_band": {
@@ -1150,8 +1161,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": null,
             "text_band_verdict": "not required: no overlaid text",
-            "boundary": "pass: laughing close-up, coat closed at the neck; clothed",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           }
         },
         "thumb": {
@@ -1171,8 +1181,8 @@
           ],
           "source": "artwork\\themes-v2\\morning_bento\\thumb.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_morning_bento_thumb.webp",
-          "bytes": 18954,
-          "webp_quality": 85,
+          "bytes": 27156,
+          "webp_quality": 92,
           "ui_budget": {
             "usage": "small icon for conversation / workspace cards",
             "max_height_dp": 72,
@@ -1199,8 +1209,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": null,
             "text_band_verdict": "not required: no overlaid text",
-            "boundary": "pass: apron straps over a high-neck top; shoulders bare but nothing exposed",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           }
         }
       },
@@ -1232,14 +1241,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             1536,
             640
           ],
           "source": "artwork\\themes-v2\\ink_moon\\banner.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_ink_moon_banner.webp",
-          "bytes": 15830,
-          "webp_quality": 82,
+          "bytes": 28658,
+          "webp_quality": 90,
           "saliency_centroid": 0.486,
           "flipped_for_right_bias": false,
           "style_generation": "v2"
@@ -1259,14 +1271,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             512,
             512
           ],
           "source": "artwork\\themes-v2\\ink_moon\\avatar.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_ink_moon_avatar.webp",
-          "bytes": 24082,
-          "webp_quality": 85,
+          "bytes": 35890,
+          "webp_quality": 92,
           "style_generation": "v1"
         },
         "texture": {
@@ -1325,8 +1340,8 @@
           ],
           "source": "artwork\\themes-v2\\ink_moon\\portrait_room.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_ink_moon_portrait_room.webp",
-          "bytes": 29628,
-          "webp_quality": 84,
+          "bytes": 44544,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state, one of three rotating illustrations",
             "rotation_group": [
@@ -1352,7 +1367,7 @@
             },
             "text_band": {
               "mean": 74.1,
-              "stddev": 38.7
+              "stddev": 38.6
             },
             "width": 768,
             "height": 1024,
@@ -1360,8 +1375,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": false,
             "text_band_verdict": "measured",
-            "boundary": "pass: pale robe with sash, hand at collar; elegantly covered",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           }
         },
         "portrait_header": {
@@ -1381,8 +1395,8 @@
           ],
           "source": "artwork\\themes-v2\\ink_moon\\portrait_header.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_ink_moon_portrait_header.webp",
-          "bytes": 14794,
-          "webp_quality": 82,
+          "bytes": 40752,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "settings header illustration",
             "max_height_dp": 140,
@@ -1396,12 +1410,12 @@
           "style_generation": "v2",
           "qa": {
             "region": {
-              "mean": 60.4,
+              "mean": 60.3,
               "stddev": 13.8
             },
             "text_band": {
-              "mean": 65.9,
-              "stddev": 10.0
+              "mean": 65.8,
+              "stddev": 10.1
             },
             "width": 1536,
             "height": 640,
@@ -1409,8 +1423,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": true,
             "text_band_verdict": "measured",
-            "boundary": "pass: robe and paper umbrella, distant figure; covered",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           },
           "subject_centroid_before": 0.496,
           "subject_shift_px": 406,
@@ -1433,8 +1446,8 @@
           ],
           "source": "artwork\\themes-v2\\ink_moon\\scene_a.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_ink_moon_scene_a.webp",
-          "bytes": 16218,
-          "webp_quality": 84,
+          "bytes": 24152,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 1",
             "rotation_group": [
@@ -1455,7 +1468,7 @@
           "qa": {
             "region": {
               "mean": 65.7,
-              "stddev": 9.0
+              "stddev": 9.1
             },
             "text_band": {
               "mean": 60.5,
@@ -1467,8 +1480,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": true,
             "text_band_verdict": "measured",
-            "boundary": "pass: standing figure at a moonlit lake, robe closed; covered",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           }
         },
         "scene_b": {
@@ -1488,8 +1500,8 @@
           ],
           "source": "artwork\\themes-v2\\ink_moon\\scene_b.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_ink_moon_scene_b.webp",
-          "bytes": 34076,
-          "webp_quality": 84,
+          "bytes": 51444,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 2",
             "rotation_group": [
@@ -1509,12 +1521,12 @@
           "style_generation": "v2",
           "qa": {
             "region": {
-              "mean": 96.9,
-              "stddev": 37.4
+              "mean": 96.8,
+              "stddev": 37.5
             },
             "text_band": {
               "mean": 99.2,
-              "stddev": 32.6
+              "stddev": 32.7
             },
             "width": 768,
             "height": 1024,
@@ -1522,8 +1534,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": null,
             "text_band_verdict": "not required: no overlaid text",
-            "boundary": "pass: calm face close-up, kimono collar closed; clothed",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           }
         },
         "thumb": {
@@ -1543,8 +1554,8 @@
           ],
           "source": "artwork\\themes-v2\\ink_moon\\thumb.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_ink_moon_thumb.webp",
-          "bytes": 14820,
-          "webp_quality": 85,
+          "bytes": 22654,
+          "webp_quality": 92,
           "ui_budget": {
             "usage": "small icon for conversation / workspace cards",
             "max_height_dp": 72,
@@ -1559,11 +1570,11 @@
           "qa": {
             "region": {
               "mean": 33.0,
-              "stddev": 7.4
+              "stddev": 7.5
             },
             "text_band": {
               "mean": 33.0,
-              "stddev": 7.4
+              "stddev": 7.5
             },
             "width": 512,
             "height": 512,
@@ -1571,8 +1582,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": null,
             "text_band_verdict": "not required: no overlaid text",
-            "boundary": "pass: head inside frame, high collar kimono; clothed adult face",
-            "rejected_attempts": 1
+            "boundary": "pending visual review"
           }
         }
       },
@@ -1604,14 +1614,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             1536,
             640
           ],
           "source": "artwork\\themes-v2\\paper_minimal\\banner.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_paper_minimal_banner.webp",
-          "bytes": 35538,
-          "webp_quality": 82,
+          "bytes": 53226,
+          "webp_quality": 90,
           "saliency_centroid": 0.521,
           "flipped_for_right_bias": false,
           "style_generation": "v2"
@@ -1631,14 +1644,17 @@
             "scheduler": "Karras"
           },
           "tiling": null,
+          "attempts": null,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             512,
             512
           ],
           "source": "artwork\\themes-v2\\paper_minimal\\avatar.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_paper_minimal_avatar.webp",
-          "bytes": 23542,
-          "webp_quality": 85,
+          "bytes": 34274,
+          "webp_quality": 92,
           "style_generation": "v2"
         },
         "texture": {
@@ -1697,8 +1713,8 @@
           ],
           "source": "artwork\\themes-v2\\paper_minimal\\portrait_room.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_paper_minimal_portrait_room.webp",
-          "bytes": 18920,
-          "webp_quality": 84,
+          "bytes": 32876,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state, one of three rotating illustrations",
             "rotation_group": [
@@ -1732,8 +1748,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": true,
             "text_band_verdict": "measured",
-            "boundary": "pass: blazer over collared shirt, arms folded; fully clothed",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           }
         },
         "portrait_header": {
@@ -1753,8 +1768,8 @@
           ],
           "source": "artwork\\themes-v2\\paper_minimal\\portrait_header.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_paper_minimal_portrait_header.webp",
-          "bytes": 7158,
-          "webp_quality": 82,
+          "bytes": 12476,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "settings header illustration",
             "max_height_dp": 140,
@@ -1773,7 +1788,7 @@
             },
             "text_band": {
               "mean": 135.7,
-              "stddev": 7.1
+              "stddev": 7.0
             },
             "width": 1536,
             "height": 640,
@@ -1781,8 +1796,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": true,
             "text_band_verdict": "measured",
-            "boundary": "pass: long coat, distant standing figure; covered",
-            "rejected_attempts": 1
+            "boundary": "pending visual review"
           },
           "subject_centroid_before": 0.492,
           "subject_shift_px": 412,
@@ -1805,8 +1819,8 @@
           ],
           "source": "artwork\\themes-v2\\paper_minimal\\scene_a.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_paper_minimal_scene_a.webp",
-          "bytes": 28354,
-          "webp_quality": 84,
+          "bytes": 40364,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 1",
             "rotation_group": [
@@ -1826,7 +1840,7 @@
           "style_generation": "v2",
           "qa": {
             "region": {
-              "mean": 114.6,
+              "mean": 114.5,
               "stddev": 31.6
             },
             "text_band": {
@@ -1839,8 +1853,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": false,
             "text_band_verdict": "measured",
-            "boundary": "pass: closed blouse and jacket, facing viewer; clothed",
-            "rejected_attempts": 2
+            "boundary": "pending visual review"
           }
         },
         "scene_b": {
@@ -1860,8 +1873,8 @@
           ],
           "source": "artwork\\themes-v2\\paper_minimal\\scene_b.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_paper_minimal_scene_b.webp",
-          "bytes": 43358,
-          "webp_quality": 84,
+          "bytes": 60608,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 2",
             "rotation_group": [
@@ -1882,11 +1895,11 @@
           "qa": {
             "region": {
               "mean": 135.8,
-              "stddev": 37.3
+              "stddev": 37.4
             },
             "text_band": {
               "mean": 137.0,
-              "stddev": 34.8
+              "stddev": 34.9
             },
             "width": 768,
             "height": 1024,
@@ -1894,8 +1907,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": null,
             "text_band_verdict": "not required: no overlaid text",
-            "boundary": "pass: close-up face, loose open collar showing collarbone; no exposure",
-            "rejected_attempts": 2
+            "boundary": "pending visual review"
           }
         },
         "thumb": {
@@ -1915,8 +1927,8 @@
           ],
           "source": "artwork\\themes-v2\\paper_minimal\\thumb.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_paper_minimal_thumb.webp",
-          "bytes": 21796,
-          "webp_quality": 85,
+          "bytes": 30434,
+          "webp_quality": 92,
           "ui_budget": {
             "usage": "small icon for conversation / workspace cards",
             "max_height_dp": 72,
@@ -1943,8 +1955,7 @@
             "quiet_max_stddev": 16.0,
             "text_band_ok": null,
             "text_band_verdict": "not required: no overlaid text",
-            "boundary": "pass: head-and-shoulders, jacket and collar; clothed adult face",
-            "rejected_attempts": 0
+            "boundary": "pending visual review"
           }
         }
       },
@@ -1980,19 +1991,21 @@
             "hr_upscaler": "Latent",
             "hr_second_pass_steps": 0
           },
-          "lora": "add-detail-xl@0.5",
+          "tiling": null,
           "attempts": 1,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             1536,
             640
           ],
           "source": "artwork\\themes-v2\\mist_night\\banner.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_banner.webp",
-          "bytes": 29222,
-          "webp_quality": 82,
-          "saliency_centroid": 0.477,
+          "bytes": 59296,
+          "webp_quality": 90,
+          "saliency_centroid": 0.52,
           "flipped_for_right_bias": false,
-          "style_generation": "v3"
+          "style_generation": "v1"
         },
         "avatar": {
           "prompt": "<lora:add-detail-xl:0.5>, masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, close-up portrait of one adult anime woman with long dark hair looking back at the viewer over her shoulder, languid alluring heavy-lidded gaze with lips softly parted, natural believable anatomy, silk slip dress with thin straps slipping off one shoulder, warm lamp rim light along her bare shoulder and collarbone against cool mist-blue and lavender-grey night bokeh, soft misty light, glistening skin, centred head and shoulders, clean readable silhouette",
@@ -2013,17 +2026,19 @@
             "hr_upscaler": "Latent",
             "hr_second_pass_steps": 0
           },
-          "lora": "add-detail-xl@0.5",
+          "tiling": null,
           "attempts": 1,
+          "source_black_pct": null,
+          "source_stddev": null,
           "size": [
             512,
             512
           ],
           "source": "artwork\\themes-v2\\mist_night\\avatar.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_avatar.webp",
-          "bytes": 16200,
-          "webp_quality": 85,
-          "style_generation": "v3"
+          "bytes": 24982,
+          "webp_quality": 92,
+          "style_generation": "v1"
         },
         "texture": {
           "prompt": "dark teal blue grain noise texture, fine film grain, faint mist shimmer, very subtle grain, flat seamless texture tile, even flat lighting, no objects, no text, uniform pattern",
@@ -2095,8 +2110,8 @@
           ],
           "source": "artwork\\themes-v2\\mist_night\\portrait_room.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_portrait_room.webp",
-          "bytes": 38732,
-          "webp_quality": 84,
+          "bytes": 59760,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state, one of three rotating illustrations",
             "rotation_group": [
@@ -2114,19 +2129,19 @@
               "full-screen background"
             ]
           },
-          "style_generation": "v3",
+          "style_generation": "v1",
           "qa": {
             "region": {
-              "mean": 61.5,
-              "stddev": 38.7
+              "mean": 94.1,
+              "stddev": 68.6
             },
             "text_band": {
-              "mean": 55.0,
-              "stddev": 31.3
+              "mean": 72.9,
+              "stddev": 55.2
             },
             "width": 768,
             "height": 1024,
-            "layout": "headroom-extend",
+            "layout": "native",
             "quiet_max_stddev": 16.0,
             "text_band_ok": false,
             "text_band_verdict": "measured",
@@ -2134,14 +2149,14 @@
           }
         },
         "portrait_header": {
-          "prompt": "<lora:add-detail-xl:0.5>, masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, elegant high-end alluring mood, refined and never cheap, ultra wide anime character banner, the whole character sits inside the right third of the frame, the left two thirds is calm almost empty background reserved for a title, clean quiet negative space, no text, the same adult woman leaning against a tall window on the right side of the frame, medium shot from the waist up, an oversized silk shirt unbuttoned and slipping off one shoulder, one hand raised to tuck hair behind her ear, she glances at the viewer with a heavy-lidded alluring look, warm lamp rim light along her cheek and collarbone, sheer curtain drifting, cool mist-blue night with faint fog filling the quiet left side",
+          "prompt": "<lora:add-detail-xl:0.5>, masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, elegant high-end alluring mood, refined and never cheap, natural believable anatomy and candid relaxed pose, harmonious cool mist-blue and lavender-grey palette with soft misty ambient light, ultra wide anime character banner, the whole character sits inside the right third of the frame, the left two thirds is calm almost empty background reserved for a title, clean quiet negative space, no text, the same adult woman leaning against a tall window on the right side of the frame, medium shot from the waist up, an oversized silk shirt unbuttoned and slipping off one shoulder, one hand raised to tuck hair behind her ear, she glances at the viewer with a heavy-lidded alluring look, warm lamp rim light along her cheek and collarbone, sheer curtain drifting, cool mist-blue night with faint fog filling the quiet left side",
           "negative_prompt": "worst quality, low quality, blurry, bad anatomy, bad hands, extra limbs, duplicate person, photorealistic, 3d render, photograph, abstract shapes, faceless, text, letters, logo, watermark, signature, ui, interface, split screen, collage, border, frame, cluttered left side, nude, nipples, genital, sex act, child, loli, minor, chibi",
-          "seed": 271406,
+          "seed": 271496,
           "gen_size": [
             1536,
             640
           ],
-          "seconds": 1156.1,
+          "seconds": 2284.9,
           "request": {
             "steps": 32,
             "cfg_scale": 6.0,
@@ -2156,14 +2171,15 @@
           "content_rating": "suggestive-non-explicit",
           "character": "the same adult woman leaning against a tall window on the right side of the frame, medium shot from the waist up, an oversized silk shirt unbuttoned and slipping off one shoulder, one hand raised to tuck hair behind her ear, she glances at the viewer with a heavy-lidded alluring look, warm lamp rim light along her cheek and collarbone, sheer curtain drifting, cool mist-blue night with faint fog filling the quiet left side",
           "lora": "add-detail-xl@0.5",
+          "note": "reused existing source portrait_header.png",
           "size": [
             1536,
             640
           ],
           "source": "artwork\\themes-v2\\mist_night\\portrait_header.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_portrait_header.webp",
-          "bytes": 26940,
-          "webp_quality": 82,
+          "bytes": 39598,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "settings header illustration",
             "max_height_dp": 140,
@@ -2174,15 +2190,15 @@
               "full-screen background"
             ]
           },
-          "style_generation": "v3",
+          "style_generation": "v1",
           "qa": {
             "region": {
-              "mean": 155.2,
-              "stddev": 77.9
+              "mean": 50.2,
+              "stddev": 30.6
             },
             "text_band": {
-              "mean": 145.6,
-              "stddev": 81.0
+              "mean": 40.4,
+              "stddev": 28.2
             },
             "width": 1536,
             "height": 640,
@@ -2192,9 +2208,9 @@
             "text_band_verdict": "measured",
             "boundary": "pending visual review"
           },
-          "subject_centroid_before": 0.521,
-          "subject_shift_px": 367,
-          "subject_centroid_after": 0.604
+          "subject_centroid_before": 0.436,
+          "subject_shift_px": 498,
+          "subject_centroid_after": 0.574
         },
         "scene_a": {
           "prompt": "<lora:add-detail-xl:0.5>, masterpiece, best quality, anime film illustration, Japanese animation background painting, anime key visual, cel-shaded brushwork, precise delicate linework, rich hand-painted lighting, soft cinematic atmosphere, 2d anime art, one adult woman in her late twenties, mature adult character design, narrow jaw and adult face proportions, small head relative to shoulders, elegant high-end alluring mood, refined and never cheap, vertical anime scene illustration for a phone UI empty state, the character seen together with her place, calm nearly empty background band across the top of the canvas, the subject sits in the lower two thirds, soft depth of field, no text, the same adult woman sitting on the floor by a tall window in a dim misty room, knees drawn up, chin resting on her hand, looking at the viewer with a slow lingering gaze, a sheer robe slipped off one shoulder over a silk slip dress, warm lamp glow behind her against cool blue night light, drifting haze",
@@ -2219,14 +2235,15 @@
           "content_rating": "suggestive-non-explicit",
           "character": "the same adult woman sitting on the floor by a tall window in a dim misty room, knees drawn up, chin resting on her hand, looking at the viewer with a slow lingering gaze, a sheer robe slipped off one shoulder over a silk slip dress, warm lamp glow behind her against cool blue night light, drifting haze",
           "lora": "add-detail-xl@0.5",
+          "note": "reused existing source scene_a.png",
           "size": [
             768,
             1024
           ],
           "source": "artwork\\themes-v2\\mist_night\\scene_a.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_scene_a.webp",
-          "bytes": 32084,
-          "webp_quality": 84,
+          "bytes": 50168,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 1",
             "rotation_group": [
@@ -2243,19 +2260,19 @@
               "full-screen background"
             ]
           },
-          "style_generation": "v3",
+          "style_generation": "v1",
           "qa": {
             "region": {
-              "mean": 100.8,
-              "stddev": 75.2
+              "mean": 92.3,
+              "stddev": 73.1
             },
             "text_band": {
-              "mean": 95.9,
-              "stddev": 70.2
+              "mean": 91.2,
+              "stddev": 77.7
             },
             "width": 768,
             "height": 1024,
-            "layout": "headroom-extend",
+            "layout": "native",
             "quiet_max_stddev": 16.0,
             "text_band_ok": false,
             "text_band_verdict": "measured",
@@ -2285,14 +2302,15 @@
           "content_rating": "suggestive-non-explicit",
           "character": "close-up of the same adult woman's face half turned toward the viewer, wet strands of dark hair clinging to her cheek and neck, a slow heavy-lidded gaze with lips softly parted, bare shoulder and collarbone catching warm lamp light, cool mist-blue bokeh",
           "lora": "add-detail-xl@0.5",
+          "note": "reused existing source scene_b.png",
           "size": [
             768,
             1024
           ],
           "source": "artwork\\themes-v2\\mist_night\\scene_b.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_scene_b.webp",
-          "bytes": 43246,
-          "webp_quality": 84,
+          "bytes": 57042,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "conversation empty state rotation slot 2",
             "rotation_group": [
@@ -2309,15 +2327,15 @@
               "full-screen background"
             ]
           },
-          "style_generation": "v3",
+          "style_generation": "v1",
           "qa": {
             "region": {
-              "mean": 102.8,
-              "stddev": 69.4
+              "mean": 96.8,
+              "stddev": 63.2
             },
             "text_band": {
-              "mean": 107.1,
-              "stddev": 73.0
+              "mean": 100.3,
+              "stddev": 66.5
             },
             "width": 768,
             "height": 1024,
@@ -2351,14 +2369,15 @@
           "content_rating": "suggestive-non-explicit",
           "character": "head and shoulders of the same adult woman, face centred and large, long dark hair with lamplight along it, a knowing half smile and a slow alluring gaze, one silk slip strap slipping off her shoulder, plain deep teal-blue background",
           "lora": "add-detail-xl@0.5",
+          "note": "reused existing source thumb.png",
           "size": [
             512,
             512
           ],
           "source": "artwork\\themes-v2\\mist_night\\thumb.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_thumb.webp",
-          "bytes": 14580,
-          "webp_quality": 85,
+          "bytes": 21546,
+          "webp_quality": 92,
           "ui_budget": {
             "usage": "small icon for conversation / workspace cards",
             "max_height_dp": 72,
@@ -2369,15 +2388,15 @@
               "full-screen background"
             ]
           },
-          "style_generation": "v3",
+          "style_generation": "v1",
           "qa": {
             "region": {
-              "mean": 64.2,
-              "stddev": 15.6
+              "mean": 60.8,
+              "stddev": 14.2
             },
             "text_band": {
-              "mean": 64.2,
-              "stddev": 15.6
+              "mean": 60.8,
+              "stddev": 14.2
             },
             "width": 512,
             "height": 512,
@@ -2411,29 +2430,30 @@
           "content_rating": "suggestive-non-explicit",
           "character": "two adult women in a misty night room: the one on the right with long dark hair in a silk slip dress with a thin strap slipping off one shoulder, looking at the viewer with a slow heavy-lidded alluring gaze; the one on the left with short hair in an oversized unbuttoned silk shirt turned slightly toward her companion, natural relaxed posture, warm lamp rim light along their bare shoulders and collarbones, cool mist-blue window light and sheer curtain behind them",
           "lora": "add-detail-xl@0.5",
+          "note": "reused existing source task_wide.png",
           "size": [
             1536,
             640
           ],
           "source": "artwork\\themes-v2\\mist_night\\task_wide.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_task_wide.webp",
-          "bytes": 35176,
-          "webp_quality": 82,
+          "bytes": 55612,
+          "webp_quality": 90,
           "ui_budget": {
             "usage": "automation empty state, landscape card",
             "max_height_dp": 220,
             "width": "fillMaxWidth",
             "note": "two-person framing; portrait mode uses the deterministic task_tall crop"
           },
-          "style_generation": "v3",
+          "style_generation": "v1",
           "qa": {
             "region": {
               "mean": 112.3,
               "stddev": 42.1
             },
             "text_band": {
-              "mean": 110.3,
-              "stddev": 40.6
+              "mean": 110.2,
+              "stddev": 40.7
             },
             "width": 1536,
             "height": 640,
@@ -2467,13 +2487,14 @@
           "content_rating": "suggestive-non-explicit",
           "character": "two adult women in a misty night room: the one on the right with long dark hair in a silk slip dress with a thin strap slipping off one shoulder, looking at the viewer with a slow heavy-lidded alluring gaze; the one on the left with short hair in an oversized unbuttoned silk shirt turned slightly toward her companion, natural relaxed posture, warm lamp rim light along their bare shoulders and collarbones, cool mist-blue window light and sheer curtain behind them",
           "lora": "add-detail-xl@0.5",
+          "note": "reused existing source task_wide.png",
           "size": [
-            480,
-            640
+            640,
+            705
           ],
           "source": "artwork\\themes-v2\\mist_night\\task_wide.png",
           "output": "app\\src\\main\\res\\drawable-nodpi\\theme_mist_night_task_tall.webp",
-          "bytes": 6724,
+          "bytes": 4496,
           "webp_quality": 84,
           "ui_budget": {
             "usage": "automation empty state, portrait-mode card",
@@ -2481,7 +2502,7 @@
             "aspect": "3:4",
             "note": "deterministic right-third crop of task_wide; never scaled non-uniformly"
           },
-          "style_generation": "v3",
+          "style_generation": "v1",
           "qa": {
             "layout": "crop-right-third",
             "text_band_verdict": "not required: no overlaid text",
@@ -2492,7 +2513,7 @@
       "content_rating": "suggestive-non-explicit"
     }
   ],
-  "generated_at": "2026-11-07T18:45:26",
+  "generated_at": "2026-11-07T20:00:35",
   "style_note": "style_generation v1 images were rendered before the STYLE prefix gained 'Japanese animation background painting, anime key visual, cel-shaded brushwork, 2d anime art'; v2 images match the current STYLE exactly; v3 images additionally carry the mist_night relaxation (per-theme negative override, add-detail-xl LoRA tag in the prompt, 32 steps, NoobAI-XL checkpoint, hires.fix 1.5x/0.45). Textures carry no STYLE prefix, so they are reproduced identically either way. The v1 set was deliberately NOT re-rendered: reviewed art was kept over metadata symmetry, so v1 prompts are records of past runs, not reproducible with --force.",
   "portrait_generator": "tools/generate-portraits-v2.py",
   "portrait_note": "Character illustration set: portrait_room / scene_a / scene_b (768x1024, conversation empty-state rotation), portrait_header (1536x640, settings header), thumb (512x512, small card icon). Every character is authored as an adult woman and the negative prompt carries an explicit no-nudity / no-minor block; content_rating 'suggestive-non-explicit' is the audited ceiling for this set.",
