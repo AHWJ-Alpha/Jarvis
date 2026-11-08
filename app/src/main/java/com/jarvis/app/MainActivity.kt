@@ -1252,7 +1252,15 @@ private fun JarvisApp(quickTaskRequests: Flow<String>, floatingActions: Flow<Flo
     fun setFloatingEnabled(enabled: Boolean) {
         floatingEnabled = enabled
         themePrefs.edit().putBoolean("floatingAssistantEnabled", enabled).apply()
-        FloatingAssistantService.refresh(context)
+        // refresh 只是让服务重绘，关不掉自己——开关必须显式走 hide/show 才生效
+        // （与 onResume 里的恢复逻辑同一口径）。
+        if (!enabled) {
+            FloatingAssistantService.hide(context)
+        } else if (android.provider.Settings.canDrawOverlays(context)) {
+            FloatingAssistantService.show(context)
+        } else {
+            FloatingAssistantService.refresh(context)
+        }
     }
 
     // ── P1-1 远程访问：RemoteAccessManager 只存开关与配对令牌，HTTP 监听在 Bridge 服务里按 ACTION_SYNC_REMOTE 同步 ──

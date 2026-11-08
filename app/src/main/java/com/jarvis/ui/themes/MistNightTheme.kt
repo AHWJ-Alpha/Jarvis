@@ -879,24 +879,7 @@ internal class MistNightTheme : JarvisThemeModule {
                     Column(verticalArrangement = Arrangement.spacedBy(JarvisSpacing.space5)) {
                         SectionHeader("浮窗与手势")
                 // 卡片A「头像边长」：横排尺寸卡；值与标签沿用现网 avatarSizeChoices，选中＝primary 描边＋右上对勾。
-                MistCard("头像边长", "拖动调整悬浮球大小") {
-                    MistStepper(
-                        steps = state.avatarSizeChoices.size,
-                        index = state.avatarSizeChoices.indexOf(state.avatarSizeDp).coerceAtLeast(0),
-                        onChange = { cb.onAvatarSizeChange(state.avatarSizeChoices[it]) }
-                    ) { i ->
-                        // 演示：按设置里的真实 dp 画出来，拖多大就看到多大。
-                        Box(
-                            Modifier.size(state.avatarSizeChoices[i].dp).clip(JarvisShapes.pill)
-                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                                    JarvisShapes.pill)
-                        ) {
-                            Image(painterResource(artwork.avatar), null,
-                                Modifier.fillMaxSize().clip(JarvisShapes.pill),
-                                contentScale = ContentScale.Crop)
-                        }
-                    }
-                }
+                // 「头像边长」已删除：与下方「悬浮球边长」是同一个值，摆两份只是重复。
                 // 卡片B「浮球功能」：现网浮球开关（自安全分节搬入，键与语义零变化）+ 浮窗行为控件原样保留。
                 MistSectionCard(modifier = Modifier.fillMaxWidth(),
                     contentPadding = JarvisSpacing.space4) {
@@ -933,25 +916,13 @@ internal class MistNightTheme : JarvisThemeModule {
                         val shapeIndex =
                             state.floatingShapes.indexOfFirst { it.key == state.floatingShapeKey }
                                 .coerceAtLeast(0)
-                        MistSliderRow(
+                        MistChoiceRow(
                             title = "悬浮球形状",
                             valueText = state.floatingShapes.getOrNull(shapeIndex)?.label ?: "",
-                            steps = state.floatingShapes.size,
-                            index = shapeIndex,
-                            onChange = { cb.onFloatingShapeChange(state.floatingShapes[it].key) }
-                        ) { i ->
-                            // 演示：直接画出当前形状，不用读文字标签。
-                            val shape = when (state.floatingShapes[i].key) {
-                                "circle" -> JarvisShapes.pill
-                                "rounded" -> JarvisShapes.md
-                                else -> JarvisShapes.sm
-                            }
-                            Box(
-                                Modifier.size(30.dp).clip(shape)
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), shape)
-                            )
-                        }
+                            options = state.floatingShapes.map { it.label },
+                            selectedIndex = shapeIndex,
+                            onSelect = { cb.onFloatingShapeChange(state.floatingShapes[it].key) }
+                        )
                     }
                     JarvisDivider(Modifier.padding(vertical = 3.dp))
                     MistSliderRow(
@@ -965,12 +936,12 @@ internal class MistNightTheme : JarvisThemeModule {
                     if (state.gestureOptions.isNotEmpty()) {
                         val dblIndex = state.gestureOptions
                             .indexOfFirst { it.key == state.doubleGestureKey }.coerceAtLeast(0)
-                        MistSliderRow(
+                        MistChoiceRow(
                             title = "双击操作",
                             valueText = state.gestureOptions.getOrNull(dblIndex)?.label ?: "",
-                            steps = state.gestureOptions.size,
-                            index = dblIndex,
-                            onChange = { cb.onDoubleGestureChange(state.gestureOptions[it].key) }
+                            options = state.gestureOptions.map { it.label },
+                            selectedIndex = dblIndex,
+                            onSelect = { cb.onDoubleGestureChange(state.gestureOptions[it].key) }
                         )
                     }
                     MistField(MistFieldSpec("双击时执行的任务", state.doubleTask, cb.onDoubleTaskChange))
@@ -983,12 +954,12 @@ internal class MistNightTheme : JarvisThemeModule {
                     if (state.gestureOptions.isNotEmpty()) {
                         val triIndex = state.gestureOptions
                             .indexOfFirst { it.key == state.tripleGestureKey }.coerceAtLeast(0)
-                        MistSliderRow(
+                        MistChoiceRow(
                             title = "三击操作",
                             valueText = state.gestureOptions.getOrNull(triIndex)?.label ?: "",
-                            steps = state.gestureOptions.size,
-                            index = triIndex,
-                            onChange = { cb.onTripleGestureChange(state.gestureOptions[it].key) }
+                            options = state.gestureOptions.map { it.label },
+                            selectedIndex = triIndex,
+                            onSelect = { cb.onTripleGestureChange(state.gestureOptions[it].key) }
                         )
                     }
                     MistField(MistFieldSpec("三击时执行的任务", state.tripleTask, cb.onTripleTaskChange))
@@ -1660,6 +1631,54 @@ private fun MistChipRow(items: List<String>, selectedIndex: Int, onSelect: (Int)
                         if (positions[index] != next) positions[index] = next
                     }
             )
+        }
+    }
+}
+
+/**
+ * 可点选的设置行：右侧当前值 + 箭头，点一下弹出二级小菜单任选其一。
+ *
+ * 形状、手势这类**有限枚举**不该用滑块：滑块要一格一格摸，选项名还看不见。
+ * 数值型（边长、秒数、档位）才归 [MistSliderRow]。
+ */
+@Composable
+private fun MistChoiceRow(
+    title: String,
+    valueText: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    if (options.isEmpty()) return
+    val scheme = MaterialTheme.colorScheme
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(role = Role.Button) { open = true }
+                .padding(vertical = JarvisSpacing.space3),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = JarvisType.titleItem, color = scheme.onSurface,
+                modifier = Modifier.weight(1f))
+            Text(valueText, style = JarvisType.bodyMeta, color = scheme.primary, maxLines = 1)
+            Spacer(Modifier.width(JarvisSpacing.space2))
+            Icon(Icons.Default.ChevronRight, null, Modifier.size(16.dp),
+                tint = scheme.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEachIndexed { index, label ->
+                DropdownMenuItem(
+                    text = { Text(label, style = JarvisType.bodyBase) },
+                    onClick = { onSelect(index); open = false },
+                    trailingIcon = {
+                        if (index == selectedIndex) {
+                            Icon(Icons.Default.Check, null, Modifier.size(16.dp),
+                                tint = scheme.primary)
+                        }
+                    }
+                )
+            }
         }
     }
 }
