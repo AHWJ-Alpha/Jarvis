@@ -2,7 +2,9 @@ package com.jarvis.ui.themes
 
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -19,6 +21,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.gestures.Orientation
@@ -39,12 +43,15 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -75,7 +82,10 @@ import com.jarvis.app.runtime.WorkspaceProfile
 import com.jarvis.ui.components.*
 import com.jarvis.ui.theme.*
 import com.jarvis.ui.tokens.*
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /**
  * 雾夜缠影的两套手写色板（22 个必填字段全给，另补 primaryContainer/onPrimaryContainer/tertiary/onTertiary）。
@@ -1234,41 +1244,77 @@ private fun MistBottomBar(shell: ShellUiContext) {
     val scheme = MaterialTheme.colorScheme
     val tabs = (if (shell.tabs.isEmpty()) ShellUiContext.DefaultTabs else shell.tabs)
         .filter { !it.opensFloating }
-    val density = LocalDensity.current
-    val swipeThreshold = with(density) { 44.dp.toPx() }
-    var dragAccum by remember { mutableFloatStateOf(0f) }
     // 键盘可见时取消 dock 的悬浮边距：那圈留白会变成底栏与键盘之间的一条死白。
     val imeVisible = WindowInsets.ime.asPaddingValues().calculateBottomPadding() > 0.dp
-    // 横滑切页的当前页与切页动作都取最新值，避免手势协程里读到过期快照。
+    val scope = rememberCoroutineScope()
+    // 拖动位移分两路：drag 是**同步**累加的实时值（松手判定必须读它，读动画值会拿到旧的），
+    // settle 只负责松手后的回弹视觉。
+    var drag by remember { mutableFloatStateOf(0f) }
+    val settle = remember { Animatable(0f) }
+    var settling by remember { mutableStateOf(false) }
+    var dockWidth by remember { mutableIntStateOf(0) }
     val currentTab by rememberUpdatedState(shell.tabIndex)
     val goTab by rememberUpdatedState<(Int) -> Unit> { shell.onNavigate(it) }
     Row(
         Modifier.fillMaxWidth()
-            // draggable 挂在最外层、先于各格的 clickable：整条 dock 都是滑动区，
-            // 不会像 pointerInput 那样被子里程吃掉（这是上一版滑不动的原因）。
-            .draggable(
-                orientation = Orientation.Horizontal,
-                state = rememberDraggableState { delta -> dragAccum += delta },
-                onDragStarted = { dragAccum = 0f },
-                onDragStopped = {
-                    if (abs(dragAccum) > swipeThreshold) {
-                        val step = if (dragAccum < 0f) 1 else -1
-                        val next = (currentTab + step).coerceIn(0, tabs.lastIndex)
-                        if (next != currentTab) goTab(next)
-                    }
-                    dragAccum = 0f
-                }
-            )
             .padding(
                 start = JarvisSpacing.pageHorizontal,
                 end = JarvisSpacing.pageHorizontal,
                 top = JarvisSpacing.space3,
                 bottom = if (imeVisible) 0.dp else JarvisSpacing.space3
             )
+            // 液态玻璃：先铺一层柔和外投影让它真的浮起来，再上玻璃底与高光边。
+            .shadow(
+                elevation = 14.dp,
+                shape = JarvisShapes.pill,
+                clip = false,
+                ambientColor = scheme.scrim.copy(alpha = 0.35f),
+                spotColor = scheme.scrim.copy(alpha = 0.55f)
+            )
             .clip(JarvisShapes.pill)
-            // 玻璃底：半透明 + 外描边，页面内容从底下透出来，dock 才像浮在内容之上。
-            .background(scheme.surface.copy(alpha = 0.66f))
-            .border(1.dp, scheme.outlineVariant.copy(alpha = 0.5f), JarvisShapes.pill)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        scheme.surface.copy(alpha = 0.82f),
+                        scheme.surface.copy(alpha = 0.55f)
+                    )
+                )
+            )
+            // 上缘一道亮线、下缘一道暗线，玻璃的「棱」才立得住。
+            .border(
+                1.dp,
+                Brush.verticalGradient(
+                    listOf(
+                        scheme.onSurface.copy(alpha = 0.14f),
+                        scheme.onSurface.copy(alpha = 0.04f)
+                    )
+                ),
+                JarvisShapes.pill
+            )
+            .onSizeChanged { dockWidth = it.width }
+            // 跟手拖动：内容骑在 dragOffset 上平移，松手弹回并把最近的格子切成当前页。
+            .draggable(
+                orientation = Orientation.Horizontal,
+                state = rememberDraggableState { delta -> drag += delta },
+                onDragStarted = { settling = false },
+                onDragStopped = {
+                    val itemWidth = if (tabs.isEmpty() || dockWidth == 0) 1f
+                    else dockWidth.toFloat() / tabs.size
+                    // 向左拖 drag 为负 → 目标页号更大。
+                    // 一次滑动最多切一格：快速划 600px 会算出 2 格以上，跨两屏反而难对上。
+                    val moved = (drag / itemWidth).roundToInt().coerceIn(-1, 1)
+                    val target = (currentTab - moved).coerceIn(0, tabs.lastIndex)
+                    val from = drag
+                    scope.launch {
+                        settle.snapTo(from)
+                        settling = true
+                        drag = 0f
+                        settle.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 380f))
+                        settling = false
+                    }
+                    if (target != currentTab) goTab(target)
+                }
+            )
             .padding(
                 horizontal = JarvisSpacing.space2,
                 vertical = if (imeVisible) 0.dp else JarvisSpacing.space2
@@ -1279,13 +1325,33 @@ private fun MistBottomBar(shell: ShellUiContext) {
     ) {
         tabs.forEachIndexed { index, tab ->
             val active = !tab.opensFloating && index == shell.tabIndex
+            // 按下放大：液态玻璃那种弹性反馈。
+            val pressSource = remember { MutableInteractionSource() }
+            val pressed by pressSource.collectIsPressedAsState()
+            val tabScale by animateFloatAsState(
+                targetValue = if (pressed) 1.16f else 1f,
+                animationSpec = spring(dampingRatio = 0.42f, stiffness = 900f),
+                label = "dock-tab-scale"
+            )
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    // 整条内容跟着手指横移，松手弹回原位。
+                    .offset {
+                        IntOffset((if (settling) settle.value else drag).roundToInt(), 0)
+                    }
+                    .graphicsLayer {
+                        scaleX = tabScale
+                        scaleY = tabScale
+                    }
                     .clip(JarvisShapes.pill)
                     .background(if (active) scheme.primaryContainer else Color.Transparent)
-                    .clickable(role = Role.Tab) {
+                    .clickable(
+                        interactionSource = pressSource,
+                        indication = null,
+                        role = Role.Tab
+                    ) {
                         if (tab.opensFloating) shell.onOpenFloating() else shell.onNavigate(index)
                     }
                     .semantics {

@@ -553,8 +553,12 @@ private fun ShellSwipeDrawer(
                 if (!open && openGestureEnabled) {
                     Box(
                         Modifier
-                            .width(DrawerEdgeWidth)
-                            .fillMaxHeight()
+                            // 铺满内容区而不是只留左缘窄带：窄带要求起手必须贴着屏幕边，
+                            // 从页面中间划就够不着（用户实测「右滑没反应」就是这么来的）。
+                            // 底部让开 dock 那一条：否则在底栏上右滑会被这里抢走，
+                            // 既打不开抽屉（方向对不上）也切不了页。
+                            .fillMaxSize()
+                            .padding(bottom = 96.dp)
                             .pointerInput(edgeZone, openThreshold) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
