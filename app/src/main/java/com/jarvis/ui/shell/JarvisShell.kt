@@ -111,6 +111,9 @@ import kotlin.math.abs
  */
 private val DrawerEdgeWidth = 48.dp
 
+/** 抽屉面板最大宽度，与 [ShellDrawerPanel] 的 widthIn 保持一致。 */
+private val DrawerPanelMaxWidth = 320.dp
+
 internal data class ShellChrome(
     /** 顶栏主标题（一般是当前会话标题，空时回落到工作区名）。 */
     val title: String = "",
@@ -217,7 +220,9 @@ internal fun JarvisShell(
                     // 底栏主题没有顶栏，也没有 hamburger：二级界面（会话列表/导航）只能靠
                     // 对话界面左侧边缘右滑唤出，抽屉由 ModalNavigationDrawer 承载。
                     // 横屏仍然不给左栏（showRail=false），否则和主题底栏叠成两套导航。
-                    ShellSwipeDrawer(chrome, drawerContent, pageBackground) {
+                    // 唤出入口只给主对话界面（tabIndex 0）：其余页面右滑不弹导航。
+                    ShellSwipeDrawer(chrome, drawerContent, pageBackground,
+                        openGestureEnabled = shell.tabIndex == 0) {
                         // edge-to-edge（targetSdk 35）下系统不缩窗口，键盘高度只能从 ime inset 取。
                         Box(
                             Modifier.fillMaxSize()
@@ -259,6 +264,35 @@ private fun ApplySystemBarAppearance(module: JarvisThemeModule) {
         @Suppress("DEPRECATION")
         target.navigationBarColor = module.palette.background.toArgb()
         if (android.os.Build.VERSION.SDK_INT >= 29) target.isNavigationBarContrastEnforced = false
+    }
+}
+
+/**
+ * 抽屉展开时的「左滑收起」：在面板上向左拖过 [threshold] 就关闭。
+ *
+ * 只观察不消费，面板里的列表照常滚动；方向锁定（水平压过垂直两倍）避免竖向滚动误关。
+ */
+private fun Modifier.drawerSwipeClose(
+    enabled: Boolean,
+    threshold: Float,
+    onClose: () -> Unit
+): Modifier = if (!enabled) this else this.pointerInput(enabled, threshold) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        var dx = 0f
+        var dy = 0f
+        var fired = false
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) break
+            dx += change.positionChange().x
+            dy += change.positionChange().y
+            if (!fired && dx < -threshold && abs(dx) > abs(dy) * 2f) {
+                fired = true
+                onClose()
+            }
+        }
     }
 }
 
@@ -469,6 +503,8 @@ private fun ShellSwipeDrawer(
     chrome: ShellChrome,
     drawerContent: @Composable () -> Unit,
     pageBackground: Color,
+    /** 是否允许右滑唤出：只有主对话界面给这个入口，其余页面右滑不该弹导航。 */
+    openGestureEnabled: Boolean,
     content: @Composable () -> Unit
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -491,7 +527,9 @@ private fun ShellSwipeDrawer(
     // 左缘热区：只有这一条 24dp 宽的窄带接抽屉手势。
     val edgeZone = with(density) { DrawerEdgeWidth.toPx() }
     val openThreshold = with(density) { 32.dp.toPx() }
+    val closeThreshold = with(density) { 48.dp.toPx() }
     var edgeDrag by remember { mutableFloatStateOf(0f) }
+    Box(Modifier.fillMaxSize()) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         // 关掉 M3 的整屏拖拽：它让内容区任意位置都能拉动抽屉，垂直滚动也会被误判成
@@ -500,13 +538,19 @@ private fun ShellSwipeDrawer(
         scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
         drawerContent = {
             // 面板用不透明的 surface 与 drawerContent 同色，避免右滑过程中抽屉背后透出内容。
-            ShellDrawerPanel(drawerContent, pageBackground, MaterialTheme.colorScheme.surface)
+            // 展开状态下在面板上左滑即可收起；点右侧遮罩由 M3 自己处理。
+            Box(
+                Modifier.drawerSwipeClose(open, closeThreshold) { onOpenChange(false) }
+            ) {
+                ShellDrawerPanel(drawerContent, pageBackground, MaterialTheme.colorScheme.surface)
+            }
         },
         content = {
             Box(Modifier.fillMaxSize()) {
                 content()
                 // 左缘热区：只观察、不消费事件——页面照常滚动，抽屉只在「明显向右拖」时唤出。
-                if (!open) {
+                // 且只在主对话界面挂载：任务/工作区/设置页右滑不该弹出导航。
+                if (!open && openGestureEnabled) {
                     Box(
                         Modifier
                             .width(DrawerEdgeWidth)
@@ -540,4 +584,18 @@ private fun ShellSwipeDrawer(
             }
         }
     )
+    // 抽屉展开时，面板右侧的空白随手一点就收起。
+    // M3 自带的 scrim 点击在本版本没生效（实测点右侧毫无反应），这里补一层等宽遮罩。
+    if (open) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(start = DrawerPanelMaxWidth)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onOpenChange(false) }
+        )
+    }
+    }
 }
