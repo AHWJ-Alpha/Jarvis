@@ -13,6 +13,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,7 +57,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -63,7 +67,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +95,7 @@ import com.jarvis.ui.tokens.JarvisShapes
 import com.jarvis.ui.tokens.JarvisSize
 import com.jarvis.ui.tokens.JarvisStroke
 import com.jarvis.ui.tokens.JarvisTypography
+import kotlin.math.abs
 
 /**
  * 外壳的顶栏/抽屉/横屏侧栏装配参数。
@@ -95,6 +103,14 @@ import com.jarvis.ui.tokens.JarvisTypography
  * 外壳自己不做任何业务判断：标题、限制模式状态、抽屉与侧栏的开关都由此处传入，
  * 这样 MainActivity 仍然是唯一的状态所有者。
  */
+/**
+ * 左缘唤出抽屉的热区宽度。
+ *
+ * 取 48dp 而不是更窄：系统返回手势占用屏幕左右各约 20dp，热区若压在那条带上，
+ * 拖动会被系统先截走（实测 24dp 热区完全唤不出）。48dp 让手势区落在系统带之外。
+ */
+private val DrawerEdgeWidth = 48.dp
+
 internal data class ShellChrome(
     /** 顶栏主标题（一般是当前会话标题，空时回落到工作区名）。 */
     val title: String = "",
@@ -471,15 +487,57 @@ private fun ShellSwipeDrawer(
         }
     }
     BackHandler(enabled = open) { onOpenChange(false) }
+    val density = LocalDensity.current
+    // 左缘热区：只有这一条 24dp 宽的窄带接抽屉手势。
+    val edgeZone = with(density) { DrawerEdgeWidth.toPx() }
+    val openThreshold = with(density) { 32.dp.toPx() }
+    var edgeDrag by remember { mutableFloatStateOf(0f) }
     ModalNavigationDrawer(
         drawerState = drawerState,
-        // 边缘手势是这个主题唯一的入口。
-        gesturesEnabled = true,
+        // 关掉 M3 的整屏拖拽：它让内容区任意位置都能拉动抽屉，垂直滚动也会被误判成
+        // 「右滑唤出」，页面滚一下就弹出导航。这里改成只认左缘窄带。
+        gesturesEnabled = false,
         scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
         drawerContent = {
             // 面板用不透明的 surface 与 drawerContent 同色，避免右滑过程中抽屉背后透出内容。
             ShellDrawerPanel(drawerContent, pageBackground, MaterialTheme.colorScheme.surface)
         },
-        content = content
+        content = {
+            Box(Modifier.fillMaxSize()) {
+                content()
+                // 左缘热区：只观察、不消费事件——页面照常滚动，抽屉只在「明显向右拖」时唤出。
+                if (!open) {
+                    Box(
+                        Modifier
+                            .width(DrawerEdgeWidth)
+                            .fillMaxHeight()
+                            .pointerInput(edgeZone, openThreshold) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    var dx = 0f
+                                    var dy = 0f
+                                    var fired = false
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                            ?: break
+                                        if (!change.pressed) break
+                                        dx += change.positionChange().x
+                                        dy += change.positionChange().y
+                                        // 方向锁定：水平位移要压过垂直位移两倍以上，否则视为滚动。
+                                        if (!fired && dx > openThreshold &&
+                                            dx > abs(dy) * 2f
+                                        ) {
+                                            fired = true
+                                            onOpenChange(true)
+                                        }
+                                    }
+                                    edgeDrag = 0f
+                                }
+                            }
+                    )
+                }
+            }
+        }
     )
 }
