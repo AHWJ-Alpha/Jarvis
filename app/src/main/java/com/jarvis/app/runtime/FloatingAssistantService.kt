@@ -10,8 +10,14 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.content.res.Configuration
-import android.graphics.PixelFormat
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.Outline
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -49,6 +55,9 @@ import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.abs
 
+/** 悬浮球柔光投影的中心浓度（29% 黑）：太深会脏，太浅看不出浮起。 */
+private const val SHADOW_CORE = 0x4A000000.toInt()
+
 /** A small system overlay for voice tasks, quick chat and accessibility progress. */
 class FloatingAssistantService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -59,8 +68,8 @@ class FloatingAssistantService : Service() {
     private var expanded = false
     private var appearance = FloatingAssistantPreferences()
     private var bubbleView: ImageView? = null
-    /** 气泡下方的 1dp 圆形描边环（取代 elevation 的方形阴影）。 */
-    private var bubbleRingView: View? = null
+    /** 气泡外圈的柔光投影层（自绘径向渐变）。overlay 窗口用 elevation 会把圆球投成方框影。 */
+    private var bubbleShadowView: View? = null
     private var errorBadge: TextView? = null
     private var errorText: String? = null
     private var acknowledgedResult = ""
@@ -188,7 +197,7 @@ class FloatingAssistantService : Service() {
         if (content != null) return
         val view = buildWindow()
         val overlayParams = WindowManager.LayoutParams(
-            dp(appearance.sizeDp), dp(appearance.sizeDp),
+            bubbleWindowPx(), bubbleWindowPx(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
@@ -337,11 +346,13 @@ class FloatingAssistantService : Service() {
         bubble.setOnTouchListener(makeDragListener(bubble))
         // 角标要叠在头像上，所以头像外面包一层同尺寸 FrameLayout；窗口折叠时尺寸与此容器一致，不会裁切。
         val wrap = FrameLayout(this).apply { clipChildren = false }
-        // 气泡自身不再用 elevation（圆球会带方框阴影）；改成垫在图下方的圆形描边环，只露出外缘 1dp。
-        val ring = View(this).apply { background = bubbleRingDrawable(colors) }
-        bubbleRingView = ring
-        wrap.addView(ring, FrameLayout.LayoutParams(dp(appearance.sizeDp), dp(appearance.sizeDp)))
-        wrap.addView(bubble, FrameLayout.LayoutParams(dp(appearance.sizeDp), dp(appearance.sizeDp)))
+        // 气泡不再用 elevation（圆球会被投成方框影）；改为自绘的柔光投影：窗口四周各留
+        // [shadowPadPx]，阴影铺满整窗、向外渐隐到全透明，气泡本体居中压在上面。
+        val pad = shadowPadPx()
+        val shadow = View(this).apply { background = BubbleShadowDrawable() }
+        bubbleShadowView = shadow
+        wrap.addView(shadow, FrameLayout.LayoutParams(-1, -1))
+        wrap.addView(bubble, FrameLayout.LayoutParams(dp(appearance.sizeDp), dp(appearance.sizeDp), Gravity.CENTER))
         errorBadge = TextView(this).apply {
             text = "!"
             textSize = 11f
@@ -354,7 +365,7 @@ class FloatingAssistantService : Service() {
         }
         wrap.addView(errorBadge, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END))
         root.tag = wrap
-        root.addView(wrap, LinearLayout.LayoutParams(dp(appearance.sizeDp), dp(appearance.sizeDp)))
+        root.addView(wrap, LinearLayout.LayoutParams(bubbleWindowPx(), bubbleWindowPx()))
         root.visibility = View.VISIBLE
         return root
     }
@@ -525,9 +536,9 @@ class FloatingAssistantService : Service() {
         }
         bubble.clipToOutline = true
         bubble.invalidateOutline()
-        bubbleRingView?.let { ring ->
-            ring.background = bubbleRingDrawable(colors())
-            ring.invalidate()
+        bubbleShadowView?.let { shadow ->
+            shadow.background = BubbleShadowDrawable()
+            shadow.invalidate()
         }
     }
 
@@ -694,14 +705,14 @@ class FloatingAssistantService : Service() {
     }
 
     private fun bubbleRange(): IntRange {
-        val size = dp(appearance.sizeDp)
+        val size = bubbleWindowPx()
         return 0..(contentAreaHeight() - size).coerceAtLeast(0)
     }
 
     /** 默认停靠点：内容区 62% 处（气泡垂直居中于该点）。只在用户没拖过时使用。 */
     private fun defaultBubbleY(): Int {
         val height = contentAreaHeight()
-        val size = dp(appearance.sizeDp)
+        val size = bubbleWindowPx()
         return ((height * DEFAULT_DOCK_RATIO).toInt() - size / 2).coerceIn(bubbleRange())
     }
 
@@ -715,7 +726,7 @@ class FloatingAssistantService : Service() {
         val keyboard = imeHeight
         val height = contentAreaHeight()
         if (keyboard <= 0 || keyboard >= height) return desired
-        val size = dp(appearance.sizeDp)
+        val size = bubbleWindowPx()
         val aboveKeyboard = (height - keyboard - size - dp(8)).coerceIn(bubbleRange())
         val topSide = bubbleRange().first
         return if (abs(desired - aboveKeyboard) <= abs(desired - topSide)) aboveKeyboard else topSide
@@ -1038,15 +1049,38 @@ class FloatingAssistantService : Service() {
     private fun panelDrawable(colors: FloatingThemeColors): GradientDrawable =
         rounded(colors.panel, 24, colors.glassStroke)
 
-    /** 气泡描边环：与气泡同尺寸、跟随 shape，垫在圆形裁切的头像下面，只露出外缘约 1dp。 */
-    private fun bubbleRingDrawable(colors: FloatingThemeColors): GradientDrawable = GradientDrawable().apply {
-        when (appearance.shape) {
-            FloatingShape.Circle -> shape = GradientDrawable.OVAL
-            FloatingShape.Rounded -> cornerRadius = dp((appearance.sizeDp * .28f).toInt()).toFloat()
-            FloatingShape.Square -> cornerRadius = dp(5).toFloat()
+    /** 投影外扩的像素：气泡窗口比气泡本体四周各多出这么多，柔影就画在这一圈里。 */
+    private fun shadowPadPx(): Int = dp(7)
+
+    /** 气泡窗口边长：气泡本体 + 两侧投影留白。 */
+    private fun bubbleWindowPx(): Int = dp(appearance.sizeDp) + shadowPadPx() * 2
+
+    /**
+     * 气泡的柔光投影：自绘径向渐变，中心实心暗、到窗口边缘渐隐成全透明。
+     * 只有气泡外的那一圈 [shadowPadPx] 会露出来，所以观感是一层淡淡的浮起感，不是描边。
+     */
+    private inner class BubbleShadowDrawable : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        override fun draw(canvas: Canvas) {
+            val pad = shadowPadPx().toFloat()
+            val cx = bounds.exactCenterX()
+            // 光从上方来，阴影整体下沉一点点，浮起感才自然。
+            val cy = bounds.exactCenterY() + pad * 0.28f
+            val outer = minOf(bounds.width(), bounds.height()) / 2f
+            val fadeStart = ((outer - pad) / outer).coerceIn(0.5f, 0.97f)
+            paint.shader = RadialGradient(
+                cx, cy, outer,
+                intArrayOf(SHADOW_CORE, SHADOW_CORE, Color.TRANSPARENT),
+                floatArrayOf(0f, fadeStart, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, outer, paint)
         }
-        setColor(0x00000000)
-        setStroke(dp(2), colors.bubbleRing)
+
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     private fun rounded(color: Int, radiusDp: Int, strokeColor: Int? = null) = GradientDrawable().apply {

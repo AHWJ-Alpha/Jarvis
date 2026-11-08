@@ -62,7 +62,13 @@ data class ShellUiContext(
     /** 切换到第 index 个页签。 */
     val onNavigate: (Int) -> Unit = {},
     /** 「打开浮窗」动作：点击 [TabOption.opensFloating] 为 true 的那一项时调用，不切换页面。 */
-    val onOpenFloating: () -> Unit = {}
+    val onOpenFloating: () -> Unit = {},
+    /** 悬浮球当前是否显示：主题页头最右的开关按钮据此换态。 */
+    val floatingVisible: Boolean = false,
+    /** 单击主题页头的悬浮球开关：显示/隐藏切换，不必再进设置页。 */
+    val onFloatingToggle: () -> Unit = {},
+    /** 当前是否完全模式（root）：页头副标题的权限状态点据此换色。 */
+    val privileged: Boolean = false
 ) {
     companion object {
         /**
@@ -73,8 +79,7 @@ data class ShellUiContext(
             TabOption("chat", "对话"),
             TabOption("tasks", "任务"),
             TabOption("workspace", "工作区"),
-            TabOption("settings", "设置"),
-            TabOption("floating", "浮窗", opensFloating = true)
+            TabOption("settings", "设置")
         )
     }
 }

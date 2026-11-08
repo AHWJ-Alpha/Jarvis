@@ -1072,9 +1072,10 @@ private fun JarvisApp(quickTaskRequests: Flow<String>, floatingActions: Flow<Flo
     fun resolveThemeId(): String {
         val stored = themePrefs.getString("theme_id", null)
         if (stored != null && JarvisThemeRegistry.all.any { it.id == stored }) return stored
-        val migrated = LegacyThemeMigration.legacyOrdinalToThemeId(themePrefs.getInt("theme", 0))
-        themePrefs.edit().putString("theme_id", migrated).apply()
-        return migrated
+        // 旧皮肤已从可选列表移除，首次打开直接切到现存皮肤并保存选择。
+        val current = JarvisThemeRegistry.default().id
+        themePrefs.edit().putString("theme_id", current).apply()
+        return current
     }
 
     var themeId by remember { mutableStateOf(resolveThemeId()) }
@@ -1202,7 +1203,17 @@ private fun JarvisApp(quickTaskRequests: Flow<String>, floatingActions: Flow<Flo
     LaunchedEffect(tab) {
         if (tab != JarvisTab.Tasks) return@LaunchedEffect
         while (true) {
-            refreshTasks()
+            val snapshot = withContext(Dispatchers.IO) {
+                Triple(automationManager.list(), automationManager.recentEvents(),
+                    automationManager.hasNotificationAccess())
+            }
+            if (taskRules != snapshot.first) taskRules = snapshot.first
+            if (taskEvents.map { it.toString() } != snapshot.second.map { it.toString() }) {
+                taskEvents = snapshot.second
+            }
+            if (taskNotificationAccess != snapshot.third) taskNotificationAccess = snapshot.third
+            val accessibilityConnected = AccessibilityController.service != null
+            if (taskAccessibility != accessibilityConnected) taskAccessibility = accessibilityConnected
             delay(1500)
         }
     }
@@ -1401,6 +1412,10 @@ private fun JarvisApp(quickTaskRequests: Flow<String>, floatingActions: Flow<Flo
     val shellContext = ShellUiContext(
         tabIndex = tab.ordinal,
         tabs = ShellUiContext.DefaultTabs,
+        // 页头最右的悬浮球开关与副标题权限点，都要实时跟着状态走。
+        floatingVisible = floatingEnabled,
+        onFloatingToggle = { setFloatingEnabled(!floatingEnabled) },
+        privileged = config.rootMode == RootMode.Full,
         onNavigate = { index ->
             JarvisTab.entries.getOrNull(index)?.let { next ->
                 tab = next
@@ -1605,7 +1620,7 @@ private fun JarvisApp(quickTaskRequests: Flow<String>, floatingActions: Flow<Flo
                     ),
                     shell = shellContext
                 ),
-                settings = SettingsUiContext(
+                settings = { SettingsUiContext(
                     state = SettingsUiContext.SettingsState(
                         contentPadding = PaddingValues(0.dp),
                         restrictionMode = config.restrictionMode,
@@ -1880,7 +1895,7 @@ private fun JarvisApp(quickTaskRequests: Flow<String>, floatingActions: Flow<Flo
                         }
                     ),
                     shell = shellContext
-                ),
+                ) },
                 chrome = ShellChrome(
                     title = activeConversation.title.ifBlank { workspaceName },
                     subtitle = "Jarvis · " + if (config.rootMode == RootMode.Full) "完全模式" else "个人助理",

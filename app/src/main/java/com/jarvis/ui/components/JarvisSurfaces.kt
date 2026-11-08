@@ -43,6 +43,8 @@ fun JarvisCard(
     onClick: (() -> Unit)? = null,
     shape: Shape = JarvisShapes.lg,
     border: BorderStroke? = null,
+    /** 容器色；传半透明色即是玻璃卡，透出底下的氛围层。null 用主题 surface。 */
+    containerColor: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val interactive = if (onClick == null) {
@@ -56,7 +58,7 @@ fun JarvisCard(
     Column(
         modifier = modifier
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surface)
+            .background(containerColor ?: MaterialTheme.colorScheme.surface)
             .then(if (border == null) Modifier else Modifier.border(border, shape))
             .then(interactive)
             .padding(contentPadding),

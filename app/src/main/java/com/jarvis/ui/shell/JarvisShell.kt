@@ -6,7 +6,6 @@ import android.content.ContextWrapper
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,8 +19,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -30,6 +33,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
@@ -55,6 +60,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
@@ -98,6 +104,12 @@ internal data class ShellChrome(
     val restrictionMode: Boolean = true,
     /** 点击顶栏限制模式图标；外壳不再有裸 Icon 死区。 */
     val onRestrictionChange: () -> Unit = {},
+    /** 当前是否处于完全模式（root）。顶栏副标题的状态点据此换色，权限档位一眼可辨。 */
+    val privileged: Boolean = false,
+    /** 悬浮球当前是否显示。顶栏最右按钮据此换图标色。 */
+    val floatingVisible: Boolean = false,
+    /** 单击顶栏悬浮球按钮：显示/隐藏切换（不需要再进设置页）。 */
+    val onFloatingToggle: () -> Unit = {},
     /** 竖屏抽屉是否展开（仅 [ChromeStyle.DRAWER] 主题使用）。 */
     val drawerOpen: Boolean = false,
     val onDrawerOpenChange: (Boolean) -> Unit = {},
@@ -132,7 +144,7 @@ internal fun JarvisShell(
     chat: ChatUiContext,
     tasks: TasksUiContext,
     workspace: WorkspaceUiContext,
-    settings: SettingsUiContext,
+    settings: @Composable () -> SettingsUiContext,
     chrome: ShellChrome = ShellChrome(),
     drawerContent: @Composable () -> Unit = {},
     dialogs: @Composable () -> Unit = {}
@@ -190,24 +202,20 @@ internal fun JarvisShell(
                     // 对话界面左侧边缘右滑唤出，抽屉由 ModalNavigationDrawer 承载。
                     // 横屏仍然不给左栏（showRail=false），否则和主题底栏叠成两套导航。
                     ShellSwipeDrawer(chrome, drawerContent, pageBackground) {
-                        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                        // edge-to-edge（targetSdk 35）下系统不缩窗口，键盘高度只能从 ime inset 取。
+                        Box(
+                            Modifier.fillMaxSize()
+                                .windowInsetsPadding(WindowInsets.safeDrawing)
+                        ) {
                             ShellContent(landscape, chrome, drawerContent, screen, showRail = false)
-                            // 状态栏下方内容淡出（BOTTOM_BAR 主题没有顶栏，这里就是栏沿收口）。
                             Box(Modifier.align(Alignment.TopCenter)) { ShellTopFade(pageBackground) }
-                            // 底栏由主题自己画，栏沿上方铺向上渐隐，再接住栏高。
-                            Column(Modifier.align(Alignment.BottomCenter)) {
-                                ShellBottomFade(pageBackground)
-                                if (themeDrawsBottomBar) Spacer(Modifier.height(chrome.bottomBarHeight))
-                            }
                         }
                     }
                 }
             }
-            // 对话框 / 浮层槽同样两端收口，避免槽内整屏浮层贴边出现硬边。
+            // 弹窗槽保持透明；常驻底部渐变会在胶囊底栏后画出整屏矩形色块。
             Box(Modifier.fillMaxSize()) {
                 dialogs()
-                Box(Modifier.align(Alignment.TopCenter)) { ShellTopFade(pageBackground) }
-                Box(Modifier.align(Alignment.BottomCenter)) { ShellBottomFade(pageBackground) }
             }
         }
     }
@@ -234,6 +242,7 @@ private fun ApplySystemBarAppearance(module: JarvisThemeModule) {
         target.statusBarColor = module.palette.background.toArgb()
         @Suppress("DEPRECATION")
         target.navigationBarColor = module.palette.background.toArgb()
+        if (android.os.Build.VERSION.SDK_INT >= 29) target.isNavigationBarContrastEnforced = false
     }
 }
 
@@ -278,7 +287,7 @@ private fun ShellVerticalDivider() {
     Box(Modifier.width(width).fillMaxHeight().background(LocalJarvisDividerColor.current ?: MaterialTheme.colorScheme.outlineVariant))
 }
 
-/** 屏分发：tabIndex 0..3，过渡沿用 [JarvisMotion.Base]。 */
+/** 只绘制当前页面，避免切换时两份完整页面及底栏同时参与布局和绘制。 */
 @Composable
 private fun ShellScreenSlot(
     module: JarvisThemeModule,
@@ -286,15 +295,13 @@ private fun ShellScreenSlot(
     chat: ChatUiContext,
     tasks: TasksUiContext,
     workspace: WorkspaceUiContext,
-    settings: SettingsUiContext
+    settings: @Composable () -> SettingsUiContext
 ) {
-    Crossfade(targetState = shell.tabIndex, animationSpec = tween(JarvisMotion.Base), label = "jarvis-screen") { index ->
-        when (index) {
-            1 -> module.TasksScreen(tasks)
-            2 -> module.WorkspaceScreen(workspace)
-            3 -> module.SettingsScreen(settings)
-            else -> module.ChatScreen(chat)
-        }
+    when (shell.tabIndex) {
+        1 -> module.TasksScreen(tasks)
+        2 -> module.WorkspaceScreen(workspace)
+        3 -> module.SettingsScreen(settings())
+        else -> module.ChatScreen(chat)
     }
 }
 
@@ -319,8 +326,8 @@ private fun ShellTopBar(chrome: ShellChrome, landscape: Boolean, avatarRes: Int)
         },
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                JarvisBrandMark(avatarRes = avatarRes, size = 34)
-                Spacer(Modifier.width(12.dp))
+                JarvisBrandMark(avatarRes = avatarRes, size = 30)
+                Spacer(Modifier.width(10.dp))
                 // weight(1f) 让标题列吃到「图标之后剩余宽度」，配合 Ellipsis 才是省略号而不是硬裁。
                 Column(Modifier.weight(1f, fill = false)) {
                     Text(
@@ -330,13 +337,23 @@ private fun ShellTopBar(chrome: ShellChrome, landscape: Boolean, avatarRes: Int)
                         fontWeight = FontWeight.SemiBold
                     )
                     if (chrome.subtitle.isNotBlank()) {
-                        Text(
-                            text = chrome.subtitle,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // 权限状态点：完全模式打告警色、个人助理打主色，抬眼看一眼就知道当前档位。
+                            Box(
+                                Modifier.size(5.dp).clip(RoundedCornerShape(50)).background(
+                                    if (chrome.privileged) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.primary
+                                )
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = chrome.subtitle,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -358,6 +375,19 @@ private fun ShellTopBar(chrome: ShellChrome, landscape: Boolean, avatarRes: Int)
                         modifier = Modifier.size(JarvisSize.toolbarIcon)
                     )
                 }
+            }
+            // 悬浮球开关常驻最右：单击直接显示/隐藏，开用主色、关降为中性灰。
+            IconButton(onClick = chrome.onFloatingToggle) {
+                Icon(
+                    Icons.Default.BubbleChart,
+                    contentDescription = if (chrome.floatingVisible) "隐藏悬浮球" else "显示悬浮球",
+                    tint = if (chrome.floatingVisible) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    },
+                    modifier = Modifier.size(JarvisSize.toolbarIcon)
+                )
             }
         }
     )
