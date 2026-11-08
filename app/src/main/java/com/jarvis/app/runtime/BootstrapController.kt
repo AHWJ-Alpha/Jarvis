@@ -143,10 +143,62 @@ class BootstrapController(private val context: Context) {
         }.getOrNull() ?: "已安装"
     }
 
-    private fun probeRoot(): Boolean = runCatching {
-        val process = ProcessBuilder("/system/bin/su", "-c", "id")
-            .redirectErrorStream(true)
-            .start()
-        process.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS) && process.exitValue() == 0
-    }.getOrDefault(false)
+    /**
+     * 探测 root 是否真的可用。
+     *
+     * 旧实现只试 /system/bin/su，死等 1.5 秒，且只看 exitCode：
+     * - KernelSU / SukiSU 这一系的 su 首次被某个 uid 调用要做授权与域切换（u:r:ksu:s0），
+     *   1.5 秒经常不够，超时就被判成「没有 root」；
+     * - 不看 stdout 也分不清「有 su 但没授权」和「真的有 root」。
+     *
+     * 现在：多路径候选 → 边跑边读 stdout → 校验输出里出现 uid=0 → 给到 5 秒。
+     */
+    private fun probeRoot(): Boolean {
+        val candidates = listOf(
+            "/system/bin/su", "/system/xbin/su", "/sbin/su",
+            "/su/bin/su", "/debug_ramdisk/su", "/data/adb/ksu/bin/su"
+        )
+        // 不做 File.exists() 预判：KernelSU / SukiSU 会用 umount 把 su 对未授权应用隐藏，
+        // exists() 一律返回 false。但 exec 仍会被它的 hook 拦截并弹出授权请求——
+        // 先判存在再 exec 的话，永远走不到弹窗那一步（这就是「检测不到」的真正原因）。
+        for (path in candidates) {
+            val ok = runCatching {
+                val process = ProcessBuilder(path, "-c", "id")
+                    .redirectErrorStream(true)
+                    .start()
+                val output = StringBuilder()
+                // 必须边跑边读：只 waitFor 不读流，进程可能卡在管道写满上。
+                val reader = Thread {
+                    runCatching {
+                        process.inputStream.bufferedReader().forEachLine { line ->
+                            synchronized(output) { output.append(line).append('\n') }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+                val finished = process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                if (!finished) {
+                    process.destroyForcibly()
+                    reader.interrupt()
+                    false
+                } else {
+                    reader.join(500)
+                    val text = synchronized(output) { output.toString() }
+                    android.util.Log.i(
+                        "JarvisRoot",
+                        "probe " + path + " exit=" + process.exitValue() +
+                            " out=" + text.take(160).replace("\n", " ")
+                    )
+                    process.exitValue() == 0 && text.contains("uid=0")
+                }
+            }.onFailure {
+                // 被 SELinux / 授权拒绝时 start() 会直接抛，旧实现把它吞成 false 且不留痕。
+                android.util.Log.w(
+                    "JarvisRoot",
+                    "  " + path + " failed: " + it.javaClass.simpleName + ": " + it.message
+                )
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
 }
