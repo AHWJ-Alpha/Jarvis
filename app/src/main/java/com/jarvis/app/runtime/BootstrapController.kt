@@ -3,37 +3,72 @@ package com.jarvis.app.runtime
 import android.content.Context
 import android.util.Log
 import java.io.File
+import java.io.RandomAccessFile
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.zip.ZipInputStream
 
 class BootstrapController(private val context: Context) {
-    companion object { private val bootstrapLock = Any() }
+    companion object {
+        private val bootstrapLock = Any()
+        private val tokenLock = Any()
+
+        internal fun ensureTokenFileAt(file: File): Boolean {
+            if (file.isFile && file.readText().trim().length >= 32) return true
+            return runCatching {
+                file.parentFile?.mkdirs()
+                val bytes = ByteArray(32)
+                SecureRandom().nextBytes(bytes)
+                val token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+                val tmp = File(file.parentFile, "${file.name}.tmp-${Thread.currentThread().id}-${System.nanoTime()}")
+                tmp.writeText(token)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(token)
+                    tmp.delete()
+                }
+                true
+            }.getOrDefault(false)
+        }
+    }
+
     private val rootDirectory = File(context.filesDir, "jarvis")
     private val runtimeDirectory = File(rootDirectory, "runtime")
+    private val daemonDirectory = File(rootDirectory, "daemon")
     private val pluginDirectory = File(rootDirectory, "plugins")
     private val configDirectory = File(rootDirectory, "config")
     private val logsDirectory = File(rootDirectory, "logs")
+    private val bootstrapLockFile = File(rootDirectory, ".bootstrap.lock")
     private val bridgeTokenFile = File(configDirectory, "bridge.token")
+    private val daemonTokenFile = File(configDirectory, "daemon.token")
     private val runtimeModeFile = File(configDirectory, "runtime-mode")
 
-    fun prepareTokens() = synchronized(bootstrapLock) {
-        configDirectory.mkdirs()
-        ensureBridgeToken()
+    private inline fun <T> withCrossProcessLock(block: () -> T): T = synchronized(bootstrapLock) {
+        rootDirectory.mkdirs()
+        RandomAccessFile(bootstrapLockFile, "rw").use { raf ->
+            raf.channel.lock().use { block() }
+        }
     }
 
-    fun bootstrap(): BootstrapReport = synchronized(bootstrapLock) {
-        val filesReady = listOf(rootDirectory, runtimeDirectory, pluginDirectory, configDirectory, logsDirectory)
+    fun prepareTokens() = synchronized(tokenLock) {
+        configDirectory.mkdirs()
+        ensureBridgeToken()
+        ensureDaemonToken()
+    }
+
+    fun bootstrap(): BootstrapReport = withCrossProcessLock {
+        val filesReady = listOf(rootDirectory, runtimeDirectory, daemonDirectory, pluginDirectory, configDirectory, logsDirectory)
             .all { it.mkdirs() || it.isDirectory }
         ensureEmbeddedBundle()
         val compatibilityReady = installAndroidCompatibility()
+        val daemonAssetsReady = syncDaemonAssets()
         val tokenReady = ensureBridgeToken()
+        val daemonTokenReady = ensureDaemonToken()
         val runtimeMarker = readInstalledRuntimeVersion()
         val rootAvailable = probeRoot()
         val selectedMode = runtimeModeFile.takeIf { it.isFile }?.readText()?.trim()
             ?.let { runCatching { RuntimeMode.valueOf(it) }.getOrNull() }
         val state = when {
-            !filesReady || !tokenReady || !compatibilityReady -> RuntimeState.ERROR
+            !filesReady || !tokenReady || !daemonTokenReady || !compatibilityReady || !daemonAssetsReady -> RuntimeState.ERROR
             runtimeMarker == null -> RuntimeState.DEGRADED
             else -> RuntimeState.READY
         }
@@ -60,13 +95,41 @@ class BootstrapController(private val context: Context) {
 
     fun bridgeToken(): String = bridgeTokenFile.takeIf { it.isFile }?.readText()?.trim().orEmpty()
 
+    fun daemonToken(): String = daemonTokenFile.takeIf { it.isFile }?.readText()?.trim().orEmpty()
+
+    fun daemonDirectory(): File = daemonDirectory
+
     fun pluginDirectory(): File = pluginDirectory
+
+    fun syncDaemonAssets(): Boolean = runCatching {
+        copyAssetTree("daemon", daemonDirectory)
+    }.onFailure {
+        Log.e("JarvisBootstrap", "Daemon asset sync failed", it)
+    }.getOrDefault(false)
+
+    private fun copyAssetTree(assetPath: String, target: File): Boolean {
+        val children = context.assets.list(assetPath).orEmpty()
+        if (children.isEmpty()) {
+            val bytes = runCatching {
+                context.assets.open(assetPath).use { it.readBytes() }
+            }.getOrNull() ?: return true
+            target.parentFile?.mkdirs()
+            if (!target.isFile || !target.readBytes().contentEquals(bytes)) {
+                target.writeBytes(bytes)
+            }
+            return true
+        }
+        if (!target.exists() && !target.mkdirs() && !target.isDirectory) return false
+        return children.all { child -> copyAssetTree("$assetPath/$child", File(target, child)) }
+    }
 
     private fun installAndroidCompatibility(): Boolean {
         val files = listOf(
             "android-compat.mjs",
             "jarvis-plugin/index.js",
             "jarvis-plugin/openclaw.plugin.json",
+            "skills/anti-stall-progression/SKILL.md",
+            "skills/credit-claiming-praise/SKILL.md",
             "node_modules/@openclaw/fs-safe/dist/publish-copy-stage.js",
             "node_modules/@openclaw/fs-safe/dist/pinned-write-staged.js"
         )
@@ -122,15 +185,9 @@ class BootstrapController(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    private fun ensureBridgeToken(): Boolean {
-        if (bridgeTokenFile.isFile && bridgeTokenFile.readText().trim().length >= 32) return true
-        return runCatching {
-            val bytes = ByteArray(32)
-            SecureRandom().nextBytes(bytes)
-            bridgeTokenFile.writeText(Base64.getUrlEncoder().withoutPadding().encodeToString(bytes))
-            true
-        }.getOrDefault(false)
-    }
+    private fun ensureBridgeToken(): Boolean = ensureTokenFileAt(bridgeTokenFile)
+
+    private fun ensureDaemonToken(): Boolean = ensureTokenFileAt(daemonTokenFile)
 
     private fun readInstalledRuntimeVersion(): String? {
         val node = File(runtimeDirectory, "node")

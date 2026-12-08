@@ -19,12 +19,40 @@ data class FloatingAssistantSnapshot(
 
 /** In-process progress/events shared by the task coordinator, device bridge and overlay. */
 object FloatingAssistantController {
+    interface OverlayStealthHandler {
+        fun hideForCapture(): Boolean
+        fun restoreAfterCapture()
+    }
+
     @Volatile
     var snapshot: FloatingAssistantSnapshot = FloatingAssistantSnapshot()
         private set
 
+    @Volatile
+    private var stealthHandler: OverlayStealthHandler? = null
+    private val captureLock = Any()
+
     private val listeners = CopyOnWriteArrayList<(FloatingAssistantSnapshot) -> Unit>()
     @Volatile private var pendingVoiceOrigin: String? = null
+
+    fun registerStealthHandler(handler: OverlayStealthHandler?) {
+        stealthHandler = handler
+    }
+
+    fun <T> withOverlayHiddenForCapture(settleMs: Long = 160L, block: () -> T): T = synchronized(captureLock) {
+        val handler = stealthHandler
+        val hidden = runCatching { handler?.hideForCapture() == true }.getOrDefault(false)
+        if (hidden && settleMs > 0L) {
+            runCatching { Thread.sleep(settleMs) }
+        }
+        try {
+            block()
+        } finally {
+            if (hidden) {
+                runCatching { handler?.restoreAfterCapture() }
+            }
+        }
+    }
     fun observe(listener: (FloatingAssistantSnapshot) -> Unit) {
         listeners += listener
         listener(snapshot)
@@ -66,13 +94,13 @@ object FloatingAssistantController {
         ))
     }
 
-    fun taskFinished(result: String) {
+    fun taskFinished(result: String, suppressReturnChoice: Boolean = false) {
         val old = snapshot
         publish(old.copy(
             operation = "",
             busy = false,
             result = result.take(220),
-            showReturnChoice = old.hadAccessibilityOperation && old.returnPackage != null
+            showReturnChoice = !suppressReturnChoice && old.hadAccessibilityOperation && old.returnPackage != null
         ))
     }
 
@@ -82,6 +110,14 @@ object FloatingAssistantController {
         Log.w("JarvisFloating", message)
         val old = snapshot
         publish(old.copy(result = message.take(220), showReturnChoice = false))
+    }
+
+    fun showBubbleMessage(message: String, label: String = "主动助理") {
+        val old = snapshot
+        publish(old.copy(
+            taskLabel = if (old.busy) old.taskLabel else label,
+            result = message.take(280)
+        ))
     }
 
     fun resetForServiceStart() {
@@ -100,16 +136,27 @@ object ForegroundAppTracker {
     private const val MAX_AGE_MS = 20 * 60 * 1000L
     @Volatile private var lastPackage: String? = null
     @Volatile private var lastSeenAt: Long = 0L
+    @Volatile private var lastExternalPackageName: String? = null
+    @Volatile private var lastExternalSeenAt: Long = 0L
 
     fun record(packageName: String?) {
         val name = packageName?.trim().orEmpty()
         if (name.isBlank() || isTransientSystemUi(name)) return
+        val now = System.currentTimeMillis()
         lastPackage = name
-        lastSeenAt = System.currentTimeMillis()
+        lastSeenAt = now
+        if (!name.equals("com.jarvis.app", ignoreCase = true)) {
+            lastExternalPackageName = name
+            lastExternalSeenAt = now
+        }
     }
 
     fun currentPackage(): String? = lastPackage?.takeIf {
         System.currentTimeMillis() - lastSeenAt in 0..MAX_AGE_MS
+    }
+
+    fun lastExternalPackage(): String? = lastExternalPackageName?.takeIf {
+        System.currentTimeMillis() - lastExternalSeenAt in 0..MAX_AGE_MS
     }
 
     fun launch(context: Context, packageName: String): Boolean {

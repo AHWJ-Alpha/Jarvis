@@ -1,7 +1,10 @@
 package com.jarvis.ui.components
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -13,12 +16,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import com.jarvis.ui.tokens.JarvisMotion
 import com.jarvis.ui.tokens.JarvisShapes
 import com.jarvis.ui.tokens.JarvisSize
 import com.jarvis.ui.tokens.JarvisSpacing
@@ -58,11 +66,24 @@ fun JarvisIconAction(
     tone: JarvisActionTone = JarvisActionTone.NEUTRAL
 ) {
     require(contentDescription.isNotBlank()) { "图标动作必须带 contentDescription，否则无障碍丢失语义" }
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by JarvisMotion.pressScale(pressed)
     Box(
         modifier = modifier
             .size(JarvisSize.minTouch)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(JarvisShapes.pill)
-            .clickable(role = Role.Button, enabled = enabled, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                enabled = enabled
+            ) {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onClick()
+            },
         contentAlignment = Alignment.Center
     ) {
         Box(

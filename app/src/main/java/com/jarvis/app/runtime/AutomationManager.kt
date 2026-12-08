@@ -11,7 +11,10 @@ import java.security.MessageDigest
 import java.util.UUID
 
 enum class AutomationKind(val label: String) {
-    BILIBILI_REPLY("哔哩哔哩评论回复"), PIXIV_NEW_WORK("Pixiv 画师新作品")
+    BILIBILI_REPLY("哔哩哔哩评论回复"),
+    PIXIV_NEW_WORK("Pixiv 画师新作品"),
+    CUSTOM_NOTIFICATION("通用通知自动化"),
+    PROACTIVE_PLAYFUL("主动助理与顽皮奇袭")
 }
 
 data class AutomationDraft(
@@ -117,9 +120,10 @@ class AutomationManager(private val context: Context) {
         if (preferences.getString("modelBaseUrl", "").isNullOrBlank() || preferences.getString("modelName", "").isNullOrBlank()) {
             return "先在设置里配置并验证 AI 模型"
         }
-        if (!isInstalled(targetPackage(rule.kind))) return "请在 Jarvis 当前 Android 用户中安装目标应用"
-        if (!hasNotificationAccess()) return "请授权 Jarvis 通知访问"
-        if (AccessibilityController.service == null) return "请启用 Jarvis 无障碍服务"
+        val pkg = targetPackage(rule.kind, rule.artist)
+        if (pkg != null && !isInstalled(pkg)) return "请在 Jarvis 当前 Android 用户中安装目标应用"
+        if (rule.kind != AutomationKind.PROACTIVE_PLAYFUL && !hasNotificationAccess()) return "请授权 Jarvis 通知访问"
+        if (rule.kind != AutomationKind.PROACTIVE_PLAYFUL && AccessibilityController.service == null) return "请启用 Jarvis 无障碍服务"
         return null
     }
 
@@ -127,10 +131,16 @@ class AutomationManager(private val context: Context) {
         val rule = readRules().firstOrNull { it.id == id } ?: error("自动化规则不存在")
         val reason = if (enabled) readiness(rule) else null
         require(reason == null) { reason!! }
-        if (enabled) require(readRules().none { it.id != id && it.kind == rule.kind && it.enabled }) {
+        val singleInstanceKind = rule.kind == AutomationKind.BILIBILI_REPLY || rule.kind == AutomationKind.PIXIV_NEW_WORK
+        if (enabled && singleInstanceKind) require(readRules().none { it.id != id && it.kind == rule.kind && it.enabled }) {
             "同一目标目前只能启用一条自动化，避免重复回复或重复下载"
         }
-        update(rule.copy(enabled = enabled, lastResult = if (enabled) "已启用，等待目标应用通知" else "已暂停"))
+        val statusMsg = when {
+            !enabled -> "已暂停"
+            rule.kind == AutomationKind.PROACTIVE_PLAYFUL -> "已启用，按心跳周期主动巡检或顽皮互动"
+            else -> "已启用，等待目标应用通知"
+        }
+        update(rule.copy(enabled = enabled, lastResult = statusMsg))
     }
 
     /** Deduplicates notification updates and creates one event per matching enabled rule. */
@@ -229,15 +239,19 @@ class AutomationManager(private val context: Context) {
     private fun sha256(value: String) = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
-    private fun targetPackage(kind: AutomationKind) = when (kind) {
+    private fun targetPackage(kind: AutomationKind, filter: String = ""): String? = when (kind) {
         AutomationKind.BILIBILI_REPLY -> BILIBILI_PACKAGE
         AutomationKind.PIXIV_NEW_WORK -> PIXIV_PACKAGE
+        AutomationKind.CUSTOM_NOTIFICATION -> filter.trim().substringBefore(':').trim()
+            .takeIf { it.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")) }
+        AutomationKind.PROACTIVE_PLAYFUL -> null
     }
 
     companion object {
         const val BILIBILI_PACKAGE = "tv.danmaku.bili"
         const val PIXIV_PACKAGE = "jp.pxv.android"
         const val PAUSED_BY_CONVERSATION_DELETE = "已暂停：来源会话已删除"
+        private val IGNORED_PACKAGES = setOf("com.jarvis.app", "android", "com.android.systemui")
 
         /** 规则是否依赖某个会话作为上下文（该会话被删除时要暂停）。 */
         fun dependsOnConversation(rule: AutomationRule, conversationId: String): Boolean =
@@ -253,13 +267,39 @@ class AutomationManager(private val context: Context) {
                     (if (artist.all(Char::isDigit)) Regex("(?<!\\d)${Regex.escape(artist)}(?!\\d)").containsMatchIn(body)
                     else lowered.contains(artist.lowercase())) &&
                     listOf("新作", "新作品", "发布", "投稿", "作品を投稿", "新しい作品", "new work").any(lowered::contains)
+                AutomationKind.CUSTOM_NOTIFICATION -> {
+                    if (packageName in IGNORED_PACKAGES || body.isBlank()) return false
+                    val filter = artist.trim()
+                    if (filter.isEmpty() || filter == "*") return true
+                    if (filter.contains(':')) {
+                        val pkgPart = filter.substringBefore(':').trim()
+                        val kwPart = filter.substringAfter(':').trim().lowercase()
+                        val pkgOk = pkgPart.isEmpty() || pkgPart == "*" || packageName.equals(pkgPart, ignoreCase = true)
+                        val kwOk = kwPart.isEmpty() || lowered.contains(kwPart)
+                        pkgOk && kwOk
+                    } else if (filter.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) {
+                        packageName.equals(filter, ignoreCase = true)
+                    } else {
+                        lowered.contains(filter.lowercase()) || packageName.lowercase().contains(filter.lowercase())
+                    }
+                }
+                AutomationKind.PROACTIVE_PLAYFUL -> false
             }
         }
 
         fun parse(prompt: String): AutomationDraft? {
             val text = prompt.trim()
-            if (!text.contains("当") || !(text.contains("就") || text.contains("时"))) return null
             val lower = text.lowercase()
+            if ((text.contains("顽皮") || text.contains("恶作剧") || text.contains("恐怖视频") || text.contains("吓我") || text.contains("吓主人")) &&
+                (text.contains("偶尔") || text.contains("主动") || text.contains("定时") || text.contains("每隔") || text.contains("自动") || text.contains("当"))) {
+                return AutomationDraft(
+                    kind = AutomationKind.PROACTIVE_PLAYFUL,
+                    title = "主动巡检与偶尔顽皮吓主人",
+                    sourcePrompt = text,
+                    artist = "30"
+                )
+            }
+            if (!text.contains("当") || !(text.contains("就") || text.contains("时"))) return null
             return when {
                 (text.contains("哔哩哔哩") || text.contains("哔哩") || lower.contains("bilibili") || text.contains("B站")) &&
                     text.contains("回复") && (text.contains("评论") || text.contains("有人") || text.contains("回复我")) ->
@@ -272,6 +312,16 @@ class AutomationManager(private val context: Context) {
                         .find(text)?.groupValues?.getOrNull(1).orEmpty()
                     val artist = urlId ?: captured.replace(Regex("(?:发布|更新|上传|新作品|新作|就|立刻|下载|保存).*$"), "").trim()
                     AutomationDraft(AutomationKind.PIXIV_NEW_WORK, "Pixiv 画师发布新作品时自动下载", text, artist)
+                }
+
+                (text.contains("收到") && (text.contains("通知") || text.contains("消息"))) &&
+                    (text.contains("自动") || text.contains("帮我") || text.contains("立刻")) -> {
+                    val filter = when {
+                        text.contains("微信") || lower.contains("wechat") -> "com.tencent.mm"
+                        text.contains("QQ") || lower.contains("mobileqq") -> "com.tencent.mobileqq"
+                        else -> ""
+                    }
+                    AutomationDraft(AutomationKind.CUSTOM_NOTIFICATION, "收到指定通知时自动处理", text, filter)
                 }
                 else -> null
             }

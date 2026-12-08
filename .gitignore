@@ -22,3 +22,6 @@ artwork/real2/
 *.out.log
 *.err.log
 ui3.xml
+__pycache__/
+*.pyc
+*.pyo

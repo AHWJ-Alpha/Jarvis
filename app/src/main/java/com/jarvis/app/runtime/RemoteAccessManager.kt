@@ -68,7 +68,7 @@ class RemoteAccessManager(context: Context) {
             .remove(KEY_PAIR_ATTEMPTS).remove(KEY_LOCKOUT).apply()
     }
 
-    fun localUrls(port: Int = RemoteAccessServer.PORT): List<String> = runCatching {
+    fun localUrls(port: Int = JarvisDaemonProcessManager.PORT): List<String> = runCatching {
         val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
         interfaces.toList().filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }
             .flatMap { it.inetAddresses.toList() }

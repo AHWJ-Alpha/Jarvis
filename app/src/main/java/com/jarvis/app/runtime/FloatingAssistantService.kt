@@ -1,5 +1,8 @@
 package com.jarvis.app.runtime
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,15 +11,18 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ServiceInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.LinearGradient
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -28,22 +34,27 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.jarvis.ui.theme.ThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,7 +63,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /** 悬浮球柔光投影的中心浓度（29% 黑）：太深会脏，太浅看不出浮起。 */
@@ -80,32 +95,138 @@ class FloatingAssistantService : Service() {
     private var pendingVoiceSubmit: Runnable? = null
     private val bubbleGesture = BubbleGestureInterpreter()
     private var themeColors: FloatingThemeColors? = null
-    private var panelBackground: GradientDrawable? = null
-    private var taskRunning = false
+    private var panelBackground: Drawable? = null
+    @Volatile private var taskRunning = false
+    @Volatile private var daemonRemoteRunning = false
+    @Volatile private var activeStreamingText: String? = null
+    private val floatingRunSeq = AtomicLong(0L)
+    @Volatile private var activeStreamCancel: (() -> Unit)? = null
+    @Volatile private var activeDaemonSessionId: String? = null
     /** 折叠态气泡的窗口 y（屏幕坐标）；-1 表示尚未定位。 */
     private var bubbleY = -1
     /** 用户手动拖动过气泡：此时位置优先于默认停靠点（P1 修复：只在没拖过时回默认位）。 */
     private var bubbleMoved = false
+    private var bubbleDockLeft = false
+    private var bubbleSnapAnimator: ValueAnimator? = null
     /** 当前软键盘高度（px），用于把气泡挡在键盘上沿之上；0 表示无键盘。 */
     private var imeHeight = 0
     @Volatile private var submittedTask: String? = null
     private val history = mutableListOf<Pair<Boolean, String>>()
+    @Volatile private var sseDisposer: (() -> Unit)? = null
+    private val sseRefreshRunnable = Runnable { syncHistoryFromDaemonIfReady() }
+
+    @Volatile private var stealthHidden = false
+    private var savedWindowAlpha = 1f
+    private var savedWindowFlags = 0
+    private var savedContentVisibility = View.VISIBLE
+    private var savedPrankVisibility: Int? = null
 
     private var headerRow: LinearLayout? = null
+    private var handlePillView: View? = null
     private var titleText: TextView? = null
     private var returnLabel: TextView? = null
     private val themedButtons = mutableListOf<Button>()
+    private val quickChipButtons = mutableListOf<Button>()
     private var statusText: TextView? = null
     private var resultText: TextView? = null
+    private var chatScrollView: ScrollView? = null
+    private var messageListLayout: LinearLayout? = null
+    private var quickChipsRow: LinearLayout? = null
+    private var takeoverChipButton: Button? = null
+    private var composerBox: LinearLayout? = null
+    private var voiceBar: LinearLayout? = null
+    private var voiceWaveformView: XiaoAiVoiceWaveformView? = null
+    private var voiceBarLabel: TextView? = null
+    private var voiceBarCancelBtn: Button? = null
+    private var voiceBarDoneBtn: Button? = null
+    private var floatingHoldVoice = false
+    private var screenOcrButton: Button? = null
     private var progressText: TextView? = null
     private var inputText: EditText? = null
     private var returnRow: LinearLayout? = null
     private var returnButton: Button? = null
-    private var voiceButton: Button? = null
+    private var voiceButton: ImageButton? = null
+    private var speakButton: ImageButton? = null
+    private var openMainButton: ImageButton? = null
+    private var collapseButton: ImageButton? = null
     private var chatButton: Button? = null
-    private var sendButton: Button? = null
+    private var stopButton: ImageButton? = null
+    private var sendButton: ImageButton? = null
+    private var prankOverlayView: View? = null
+    private var prankDismissRunnable: Runnable? = null
+    private val voiceRecorder = VoiceRecorderEngine()
+    @Volatile private var popupRecordingActive = false
+    @Volatile private var voiceAutoSpeakEnabled = false
+    @Volatile private var voiceAutoSendEnabled = false
 
     private val observer: (FloatingAssistantSnapshot) -> Unit = { state -> mainHandler.post { render(state) } }
+
+    private val stealthHandler = object : FloatingAssistantController.OverlayStealthHandler {
+        override fun hideForCapture(): Boolean {
+            val runHide: () -> Boolean = {
+                val root = content
+                val window = params
+                var hidAny = false
+                if (root != null && window != null && !stealthHidden) {
+                    savedContentVisibility = root.visibility
+                    savedWindowAlpha = window.alpha
+                    savedWindowFlags = window.flags
+                    root.animate().cancel()
+                    root.visibility = View.GONE
+                    window.alpha = 0f
+                    window.flags = window.flags or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    runCatching { windowManager.updateViewLayout(root, window) }
+                    stealthHidden = true
+                    hidAny = true
+                }
+                prankOverlayView?.let { pv ->
+                    if (pv.visibility == View.VISIBLE) {
+                        savedPrankVisibility = pv.visibility
+                        pv.visibility = View.GONE
+                        hidAny = true
+                    }
+                }
+                hidAny
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return runHide()
+            }
+            var result = false
+            val latch = CountDownLatch(1)
+            mainHandler.post {
+                result = runCatching { runHide() }.getOrDefault(false)
+                latch.countDown()
+            }
+            runCatching { latch.await(450, TimeUnit.MILLISECONDS) }
+            return result
+        }
+
+        override fun restoreAfterCapture() {
+            val runRestore: () -> Unit = {
+                val root = content
+                val window = params
+                if (stealthHidden && root != null && window != null) {
+                    stealthHidden = false
+                    root.visibility = savedContentVisibility
+                    window.alpha = savedWindowAlpha
+                    window.flags = savedWindowFlags
+                    runCatching { windowManager.updateViewLayout(root, window) }
+                }
+                savedPrankVisibility?.let { vis ->
+                    savedPrankVisibility = null
+                    prankOverlayView?.visibility = vis
+                }
+                Unit
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                runRestore()
+            } else {
+                mainHandler.post(runRestore)
+            }
+        }
+    }
 
     /**
      * 主题切换的唯一可靠触发点：设置页只写 jarvis_config/theme_id，浮窗可能长时间收不到任何
@@ -129,8 +250,9 @@ class FloatingAssistantService : Service() {
         appearance = FloatingAssistantPreferences.load(this)
         restoreBubblePosition()
         loadHistory()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startBaseForegroundService()
         themePrefs.registerOnSharedPreferenceChangeListener(themeListener)
+        FloatingAssistantController.registerStealthHandler(stealthHandler)
         FloatingAssistantController.observe(observer)
         if (Settings.canDrawOverlays(this)) attachWindow() else {
             FloatingAssistantController.reportLaunchFailure("悬浮窗权限未开启")
@@ -148,7 +270,8 @@ class FloatingAssistantService : Service() {
             ACTION_SHOW -> if (Settings.canDrawOverlays(this)) { attachWindow(); refreshAppearance() }
             ACTION_REFRESH -> refreshAppearance()
             ACTION_OPEN_CHAT -> { attachWindow(); expand() }
-            ACTION_VOICE -> openVoiceCapture()
+            ACTION_COLLAPSE -> if (expanded) collapse()
+            ACTION_VOICE -> openVoiceCapture(fromBubble = true)
             ACTION_MAIN_CHAT -> openMainActivity(FloatingLaunchAction.OPEN_MAIN_CHAT)
             ACTION_QUICK_TASK -> {
                 attachWindow()
@@ -167,14 +290,60 @@ class FloatingAssistantService : Service() {
                 val transcript = intent.getStringExtra(EXTRA_QUICK_TASK)?.trim().orEmpty()
                 if (transcript.isNotBlank()) stageVoiceResult(transcript)
             }
+            ACTION_BUBBLE_MESSAGE -> {
+                if (Settings.canDrawOverlays(this)) {
+                    attachWindow()
+                    val msg = intent.getStringExtra(EXTRA_OVERLAY_MESSAGE)?.trim().orEmpty()
+                    val title = intent.getStringExtra(EXTRA_OVERLAY_TITLE)?.trim().orEmpty()
+                    if (msg.isNotBlank()) showBubblePopup(title, msg)
+                }
+            }
+            ACTION_PRANK_OVERLAY -> {
+                if (Settings.canDrawOverlays(this)) {
+                    attachWindow()
+                    val style = intent.getStringExtra(EXTRA_OVERLAY_STYLE)?.trim().orEmpty().ifBlank { "cat_pounce" }
+                    val title = intent.getStringExtra(EXTRA_OVERLAY_TITLE)?.trim().orEmpty()
+                    val msg = intent.getStringExtra(EXTRA_OVERLAY_MESSAGE)?.trim().orEmpty()
+                    val durationMs = intent.getLongExtra(EXTRA_OVERLAY_DURATION, 2600L).coerceIn(800L, 8000L)
+                    showPrankOverlay(style, title, msg, durationMs)
+                }
+            }
+            ACTION_JEALOUSY_LOCK -> {
+                if (Settings.canDrawOverlays(this)) {
+                    attachWindow()
+                    val reason = intent.getStringExtra(EXTRA_OVERLAY_MESSAGE)?.trim().orEmpty()
+                    showJealousyLockWindow(reason)
+                }
+            }
+            ACTION_INJECTED_UI -> {
+                if (Settings.canDrawOverlays(this)) {
+                    attachWindow()
+                    showInjectedUiWindow()
+                }
+            }
+            ACTION_CLOSE_INJECTED_UI -> {
+                val title = intent.getStringExtra(EXTRA_OVERLAY_TITLE)?.trim().orEmpty()
+                val farewell = intent.getStringExtra(EXTRA_OVERLAY_MESSAGE)?.trim().orEmpty()
+                closeInjectedUiWindow(title, farewell)
+            }
+            ACTION_DISMISS_PRANK -> dismissPrankOverlay()
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        isWindowAttached = false
+        isExpandedSheetVisible = false
+        voiceRecorder.cancel()
+        VoicePlaybackManager.stop()
+        stopFloatingSseSync()
+        mainHandler.removeCallbacks(sseRefreshRunnable)
+        bubbleSnapAnimator?.cancel()
+        FloatingAssistantController.registerStealthHandler(null)
         themePrefs.unregisterOnSharedPreferenceChangeListener(themeListener)
         FloatingAssistantController.removeObserver(observer)
         pendingVoiceSubmit?.let(mainHandler::removeCallbacks)
+        dismissPrankOverlay()
         removeWindow()
         scope.cancel()
         super.onDestroy()
@@ -194,7 +363,17 @@ class FloatingAssistantService : Service() {
     }
 
     private fun attachWindow() {
-        if (content != null) return
+        val existing = content
+        if (existing != null) {
+            if (existing.isAttachedToWindow) {
+                isWindowAttached = true
+                return
+            }
+            runCatching { windowManager.removeViewImmediate(existing) }
+            content = null
+            params = null
+            isWindowAttached = false
+        }
         val view = buildWindow()
         val overlayParams = WindowManager.LayoutParams(
             bubbleWindowPx(), bubbleWindowPx(),
@@ -202,31 +381,35 @@ class FloatingAssistantService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = dp(12)
+            gravity = Gravity.TOP or if (bubbleDockLeft) Gravity.START else Gravity.END
+            x = dp(10)
             y = if (bubbleY >= 0) bubbleY else defaultBubbleY()
         }
         runCatching {
             windowManager.addView(view, overlayParams)
             content = view
             params = overlayParams
+            isWindowAttached = true
             // The window is first attached at bubble size. Hide the panel children
             // before drawing so they cannot cover the bubble or receive stray taps.
             collapse()
-        }.onFailure { FloatingAssistantController.reportLaunchFailure("无法显示悬浮窗：${it.message ?: "系统拒绝"}") }
+        }.onFailure {
+            isWindowAttached = false
+            FloatingAssistantController.reportLaunchFailure("无法显示悬浮窗：${it.message ?: "系统拒绝"}")
+        }
         render(FloatingAssistantController.snapshot)
     }
 
     private fun buildWindow(): View {
         themedButtons.clear()
+        quickChipButtons.clear()
         val colors = colors()
-        // 不用 elevation：overlay 窗口的 elevation 阴影按矩形 wrap 投影，圆角面板会带方框影。
+        val palette = XiaoAiOverlayTheme.paletteFor(colors.mode == ThemeMode.DARK)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = panelDrawable(colors)
             clipToOutline = true
         }
-        // 软键盘弹出/收起时重新算一次气泡停靠点（部分机型不给 overlay 窗口派发 IME insets，此时退化为 render 时 clamp）。
         root.setOnApplyWindowInsetsListener { view, insets ->
             val keyboard = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 insets.getInsets(WindowInsets.Type.ime()).bottom
@@ -236,119 +419,433 @@ class FloatingAssistantService : Service() {
             }
             if (keyboard != imeHeight) {
                 imeHeight = keyboard
-                android.util.Log.i("JarvisFloating", "ime=" + keyboard + " range=" + bubbleRange() + " userY=" + bubbleY)
                 applyBubblePosition(force = true)
             }
             view.onApplyWindowInsets(insets)
         }
-        panelBackground = root.background as? GradientDrawable
+        panelBackground = root.background
+
         compactProgress = TextView(this).apply {
             text = "Jarvis 正在操作…"
-            textSize = 12f
-            setTextColor(colors.title)
+            textSize = 11.5f
+            setTextColor(palette.textPrimary)
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), 0, dp(12), 0)
-            background = rounded(colors.header, 12)
+            background = XiaoAiOverlayTheme.softPillDrawable(
+                this@FloatingAssistantService,
+                fill = palette.cardBg,
+                stroke = palette.border,
+                radiusDp = 16,
+                rippleColor = palette.ripple
+            )
             visibility = View.GONE
         }
         root.addView(compactProgress, LinearLayout.LayoutParams(-1, dp(32)))
+
+        // 0. 顶部超小爱拖拽把手条（向下轻扫直接收起）
+        val handlePill = View(this).apply {
+            background = rounded(palette.handleColor, 4)
+        }
+        handlePillView = handlePill
+        root.addView(handlePill, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(8)
+            bottomMargin = dp(2)
+        })
+
+        // 1. 主 App 风格超小爱玻璃顶栏：圆形虹彩头像 + 标题/状态双行 + 「识屏」+ 矢量圆钮
         val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(8), dp(8))
-            background = rounded(colors.header, 0)
+            setPadding(dp(14), dp(6), dp(12), dp(8))
+            background = ColorDrawable(Color.TRANSPARENT)
         }
         headerRow = header
+
+        val avatarRing = XiaoAiOverlayTheme.createAvatarHaloView(this, 34)
+        header.addView(avatarRing, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) })
+
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val title = TextView(this).apply {
-            text = "JARVIS  ·  随身助手"
-            setTextColor(colors.title)
-            textSize = 14f
+            text = "Jarvis"
+            setTextColor(palette.textPrimary)
+            textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
+            setSingleLine(true)
         }
         titleText = title
-        val collapse = button("−") { collapse() }.apply { minWidth = dp(38); minHeight = dp(36) }
-        header.addView(title, LinearLayout.LayoutParams(0, dp(42), 1f))
-        header.addView(collapse)
+        statusText = TextView(this).apply {
+            text = "隐身识屏 · 随时待命"
+            setTextColor(palette.textMuted)
+            textSize = 11f
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        titleCol.addView(title)
+        titleCol.addView(statusText)
+        header.addView(titleCol, LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f))
+
+        val screenBtn = Button(this).apply {
+            text = "识屏"
+            isAllCaps = false
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = XiaoAiOverlayTheme.primaryPillDrawable(this@FloatingAssistantService, 999, palette.ripple)
+            setPadding(dp(12), 0, dp(12), 0)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setOnClickListener {
+                HapticScheduler.fallbackPerformHaptic(this, "click")
+                triggerQuickPrompt("请调用截屏识图（ocr.read）看看当前屏幕内容，并用简短清晰的话总结给我喵")
+            }
+        }
+        screenOcrButton = screenBtn
+
+        val speakBtn = XiaoAiOverlayTheme.createCircleIconButton(
+            context = this,
+            icon = XiaoAiIconKind.SPEAKER,
+            fill = palette.softBg,
+            iconTint = palette.textPrimary,
+            ripple = palette.ripple,
+            stroke = palette.borderSubtle,
+            contentDesc = "朗读最新回复"
+        ) { toggleSpeakLatestReply() }
+        speakButton = speakBtn
+
+        val mainBtn = XiaoAiOverlayTheme.createCircleIconButton(
+            context = this,
+            icon = XiaoAiIconKind.EXPAND_MAIN,
+            fill = palette.softBg,
+            iconTint = palette.textPrimary,
+            ripple = palette.ripple,
+            stroke = palette.borderSubtle,
+            contentDesc = "进入主界面"
+        ) {
+            collapse()
+            runCatching {
+                startActivity(
+                    Intent(this, com.jarvis.app.MainActivity::class.java).addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                )
+            }
+        }
+        openMainButton = mainBtn
+
+        val closeBtn = XiaoAiOverlayTheme.createCircleIconButton(
+            context = this,
+            icon = XiaoAiIconKind.CLOSE,
+            fill = palette.softBg,
+            iconTint = palette.textPrimary,
+            ripple = palette.ripple,
+            stroke = palette.borderSubtle,
+            contentDesc = "收起悬浮窗"
+        ) { collapse() }
+        collapseButton = closeBtn
+
+        header.addView(screenBtn, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(6) })
+        header.addView(speakBtn, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(6) })
+        header.addView(mainBtn, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(6) })
+        header.addView(closeBtn, LinearLayout.LayoutParams(dp(30), dp(30)))
+
+        // 顶栏支持左右移动与向下轻扫收起底部浮窗
+        var panelDownX = 0f
+        var panelDownY = 0f
+        var panelOriginX = 0
+        var panelOriginY = 0
+        var panelCollapsedBySwipe = false
+        val dragTouchListener = View.OnTouchListener { _, event ->
+            val window = params ?: return@OnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    panelDownX = event.rawX; panelDownY = event.rawY
+                    panelOriginX = window.x; panelOriginY = window.y
+                    panelCollapsedBySwipe = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (panelCollapsedBySwipe) return@OnTouchListener true
+                    val dx = (event.rawX - panelDownX).toInt()
+                    val dy = (event.rawY - panelDownY).toInt()
+                    if (dy > dp(72) && abs(dy) > abs(dx)) {
+                        panelCollapsedBySwipe = true
+                        collapse()
+                        return@OnTouchListener true
+                    }
+                    window.x = panelOriginX + dx
+                    window.y = (panelOriginY - dy).coerceAtLeast(dp(8))
+                    runCatching { windowManager.updateViewLayout(content, window) }
+                    true
+                }
+                else -> false
+            }
+        }
+        handlePill.setOnTouchListener(dragTouchListener)
+        header.setOnTouchListener(dragTouchListener)
         root.addView(header)
 
-        statusText = TextView(this).apply {
-            setTextColor(colors.body); textSize = 12f
-            setPadding(dp(14), dp(8), dp(14), dp(3))
-        }
-        root.addView(statusText)
+        // 2. 动态进度胶囊（空闲时完全隐藏）
         progressText = TextView(this).apply {
-            setTextColor(colors.accent); textSize = 12f
-            setPadding(dp(14), dp(2), dp(14), dp(6))
+            setTextColor(palette.accent)
+            textSize = 11.5f
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = rounded(palette.accentSoft, 14)
+            visibility = View.GONE
         }
-        root.addView(progressText)
+        root.addView(progressText, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(12), 0, dp(12), dp(6))
+        })
 
-        val scroll = ScrollView(this).apply { isFillViewport = false }
-        resultText = TextView(this).apply {
-            setTextColor(colors.title); textSize = 13f
-            setPadding(dp(14), dp(7), dp(14), dp(10))
-            text = "语音说任务，或在下方输入问题。需要控制手机时会显示操作进度。"
+        // 3. 主 App 风格聊天气泡滚动区（助手带头像玻璃气泡 + 用户渐变气泡）
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            background = ColorDrawable(Color.TRANSPARENT)
+            isVerticalScrollBarEnabled = false
         }
-        scroll.addView(resultText)
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-
-        returnRow = LinearLayout(this).apply {
+        chatScrollView = scroll
+        val msgList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(7), dp(12), dp(7))
-            background = rounded(colors.notice, 12)
+            setPadding(dp(12), dp(4), dp(12), dp(6))
+        }
+        messageListLayout = msgList
+        scroll.addView(msgList)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        updateChatMessagesUi()
+
+        // 4. 切回原应用提示胶囊（仅需要时显示）
+        returnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(6), dp(8), dp(6))
+            background = rounded(palette.softBg, 14, palette.border)
             visibility = View.GONE
         }
         returnLabel = TextView(this).apply {
-            text = "Jarvis 已完成屏幕操作。要切回原应用吗？"
-            setTextColor(colors.title); textSize = 12f
+            text = "操作完成，切回原应用？"
+            setTextColor(palette.textPrimary)
+            textSize = 11.5f
         }
-        returnRow?.addView(returnLabel)
-        val returnActions = LinearLayout(this).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
-        returnButton = button("切回原应用") { returnToPreviousApp() }
-        returnActions.addView(button("留在当前界面") { FloatingAssistantController.dismissReturnChoice() })
-        returnActions.addView(returnButton)
-        returnRow?.addView(returnActions)
-        root.addView(returnRow)
+        returnRow?.addView(returnLabel, LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f))
+        returnButton = button("切回") { returnToPreviousApp() }
+        val stayBtn = button("留下") { FloatingAssistantController.dismissReturnChoice() }
+        returnRow?.addView(stayBtn, LinearLayout.LayoutParams(dp(46), dp(30)).apply { marginEnd = dp(4) })
+        returnRow?.addView(returnButton, LinearLayout.LayoutParams(dp(48), dp(30)))
+        root.addView(returnRow, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(12), 0, dp(12), dp(6))
+        })
 
-        val entry = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(9), dp(5), dp(9), dp(8))
+        // 5. 超小爱快捷指令胶囊行（支持横向滚动，新增一键切换 AI 内置浏览器）
+        val chipsScroll = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
         }
+        val chipsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(2), dp(12), dp(6))
+        }
+        quickChipsRow = chipsRow
+        val quickActions = listOf(
+            "识屏解读" to "请调用截屏识图（ocr.read）看看当前屏幕内容，并用简短清晰的话总结给我喵",
+            "接管对话" to "DIRECT_TAKEOVER",
+            "浏览器" to "DIRECT_BROWSER",
+            "提炼重点" to "帮我提炼刚才屏幕或这段对话的关键重点",
+            "记住一条" to "帮我把刚才屏幕或对话里最重要的内容记一条长期记忆"
+        )
+        quickActions.forEachIndexed { idx, (label, prompt) ->
+            val chipBtn = Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 11.5f
+                setTextColor(palette.textPrimary)
+                background = XiaoAiOverlayTheme.softPillDrawable(
+                    this@FloatingAssistantService,
+                    fill = palette.softBg,
+                    stroke = palette.border,
+                    radiusDp = 999,
+                    rippleColor = palette.ripple
+                )
+                setPadding(dp(10), 0, dp(10), 0)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setOnClickListener {
+                    HapticScheduler.fallbackPerformHaptic(this, "tick")
+                    when (prompt) {
+                        "DIRECT_TAKEOVER" -> onTakeoverChipClicked()
+                        "DIRECT_BROWSER" -> {
+                            collapse()
+                            AiBrowserActivity.open(this@FloatingAssistantService)
+                        }
+                        else -> triggerQuickPrompt(prompt)
+                    }
+                }
+            }
+            if (prompt == "DIRECT_TAKEOVER") takeoverChipButton = chipBtn
+            quickChipButtons += chipBtn
+            chipsRow.addView(chipBtn, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, dp(28)).apply {
+                if (idx < quickActions.lastIndex) marginEnd = dp(6)
+            })
+        }
+        chipsScroll.addView(chipsRow, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT))
+        root.addView(chipsScroll, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT))
+
+        // 6. 主 App 同款内联语音波浪识别栏（仅录音/识别中显示）
+        val vBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(palette.cardBg)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1).coerceAtLeast(1), palette.accent)
+            }
+            visibility = View.GONE
+        }
+        voiceBar = vBar
+        val wf = XiaoAiVoiceWaveformView(this)
+        voiceWaveformView = wf
+        val vLabel = TextView(this).apply {
+            text = "正在聆听 00:00"
+            setTextColor(palette.textPrimary)
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        voiceBarLabel = vLabel
+        val vCancel = Button(this).apply {
+            text = "取消"
+            isAllCaps = false
+            textSize = 11.5f
+            setTextColor(palette.textPrimary)
+            background = XiaoAiOverlayTheme.softPillDrawable(
+                this@FloatingAssistantService,
+                fill = palette.softBg,
+                stroke = palette.border,
+                radiusDp = 999,
+                rippleColor = palette.ripple
+            )
+            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setOnClickListener {
+                floatingHoldVoice = false
+                voiceRecorder.cancel()
+                restoreBaseForegroundService()
+                resetVoiceButtonUi()
+            }
+        }
+        voiceBarCancelBtn = vCancel
+        val vDone = Button(this).apply {
+            text = "完成"
+            isAllCaps = false
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = XiaoAiOverlayTheme.primaryPillDrawable(this@FloatingAssistantService, 999, palette.ripple)
+            setPadding(dp(11), 0, dp(11), 0)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setOnClickListener {
+                floatingHoldVoice = false
+                voiceWaveformView?.setTranscribing(true)
+                voiceBarLabel?.text = "正在识别语音…"
+                isEnabled = false
+                voiceRecorder.stopAndFinish()
+            }
+        }
+        voiceBarDoneBtn = vDone
+        vBar.addView(wf, LinearLayout.LayoutParams(dp(42), dp(22)).apply { marginEnd = dp(8) })
+        vBar.addView(vLabel, LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        vBar.addView(vCancel, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, dp(28)).apply { marginEnd = dp(6) })
+        vBar.addView(vDone, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, dp(28)))
+        root.addView(vBar, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(12), 0, dp(12), dp(6))
+        })
+
+        // 7. 超级小爱单行胶囊输入栏（支持轻点说话与长按松手立即识别）
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            background = GradientDrawable().apply {
+                setColor(palette.inputBg)
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1).coerceAtLeast(1), palette.border)
+            }
+        }
+        composerBox = composer
+        val vBtn = XiaoAiOverlayTheme.createCircleIconButton(
+            context = this,
+            icon = XiaoAiIconKind.MIC,
+            fill = palette.softBg,
+            iconTint = palette.textPrimary,
+            ripple = palette.ripple,
+            stroke = palette.borderSubtle,
+            contentDesc = "轻点录音，长按松手识别",
+            iconPadDp = 8
+        ) {}
+        attachSheetMicTouchHandler(vBtn)
+        voiceButton = vBtn
+        chatButton = null
         inputText = EditText(this).apply {
-            hint = "输入要做的事…"
-            setTextColor(colors.title)
-            setHintTextColor(colors.muted)
+            hint = "说点什么，或长按左键说话…"
+            setTextColor(palette.textPrimary)
+            setHintTextColor(palette.textMuted)
             textSize = 13f
             minLines = 1
-            maxLines = 2
+            maxLines = 3
             imeOptions = EditorInfo.IME_ACTION_SEND
-            background = rounded(colors.field, 14, colors.bubbleRing)
-            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = ColorDrawable(Color.TRANSPARENT)
+            setPadding(dp(8), dp(6), dp(6), dp(6))
+            setOnClickListener { focusChatInput() }
             setOnEditorActionListener { _, action, _ ->
                 if (action == EditorInfo.IME_ACTION_SEND) { submitPrompt(); true } else false
             }
         }
-        entry.addView(inputText, LinearLayout.LayoutParams(-1, dp(48)))
-        voiceButton = button("语音") { openVoiceCapture() }
-        chatButton = button("键盘") { focusChatInput() }
-        sendButton = button("发送") { submitPrompt() }
-        val actions = LinearLayout(this).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
-        listOf(voiceButton, chatButton, sendButton).forEach { child ->
-            actions.addView(child, LinearLayout.LayoutParams(0, dp(40), 1f))
+        val stBtn = XiaoAiOverlayTheme.createCircleIconButton(
+            context = this,
+            icon = XiaoAiIconKind.STOP,
+            fill = palette.rose,
+            iconTint = Color.WHITE,
+            ripple = palette.ripple,
+            contentDesc = "停止当前执行",
+            iconPadDp = 8
+        ) { stopFloatingTask() }.apply {
+            visibility = if (taskRunning) View.VISIBLE else View.GONE
         }
-        entry.addView(actions, LinearLayout.LayoutParams(-1, dp(42)))
-        root.addView(entry)
+        stopButton = stBtn
+        val sBtn = XiaoAiOverlayTheme.createCircleIconButton(
+            context = this,
+            icon = XiaoAiIconKind.SEND,
+            fill = palette.accent,
+            iconTint = Color.WHITE,
+            ripple = palette.ripple,
+            contentDesc = "发送",
+            iconPadDp = 8
+        ) { submitPrompt() }.apply {
+            background = XiaoAiOverlayTheme.primaryPillDrawable(this@FloatingAssistantService, 999, palette.ripple)
+        }
+        sendButton = sBtn
+
+        composer.addView(vBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
+        composer.addView(inputText, LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f))
+        composer.addView(stBtn, LinearLayout.LayoutParams(dp(32), dp(32)).apply { rightMargin = dp(6) })
+        composer.addView(sBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
+        root.addView(composer, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(12), 0, dp(12), dp(12))
+        })
 
         val bubble = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            contentDescription = "Jarvis 悬浮助手。单点打开，长按语音输入"
+            contentDescription = "Jarvis 悬浮助手。单点打开，长按语音输入，拖动松手磁吸贴边"
         }
         bubbleView = bubble
         styleBubble(bubble)
         bubble.setOnTouchListener(makeDragListener(bubble))
-        // 角标要叠在头像上，所以头像外面包一层同尺寸 FrameLayout；窗口折叠时尺寸与此容器一致，不会裁切。
         val wrap = FrameLayout(this).apply { clipChildren = false }
-        // 气泡不再用 elevation（圆球会被投成方框影）；改为自绘的柔光投影：窗口四周各留
-        // [shadowPadPx]，阴影铺满整窗、向外渐隐到全透明，气泡本体居中压在上面。
-        val pad = shadowPadPx()
         val shadow = View(this).apply { background = BubbleShadowDrawable() }
         bubbleShadowView = shadow
         wrap.addView(shadow, FrameLayout.LayoutParams(-1, -1))
@@ -367,13 +864,123 @@ class FloatingAssistantService : Service() {
         root.tag = wrap
         root.addView(wrap, LinearLayout.LayoutParams(bubbleWindowPx(), bubbleWindowPx()))
         root.visibility = View.VISIBLE
+        syncVoicePreferencesAsync()
         return root
+    }
+
+    private fun attachSheetMicTouchHandler(micBtn: ImageButton) {
+        var heldTriggered = false
+        val holdRunnable = Runnable {
+            if (voiceRecorder.isRecording()) return@Runnable
+            heldTriggered = true
+            floatingHoldVoice = true
+            HapticScheduler.fallbackPerformHaptic(micBtn, "click")
+            openVoiceCapture(fromBubble = false, autoVadStop = false)
+        }
+        micBtn.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    heldTriggered = false
+                    mainHandler.removeCallbacks(holdRunnable)
+                    if (!voiceRecorder.isRecording()) {
+                        mainHandler.postDelayed(holdRunnable, 280L)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.isPressed = false
+                    mainHandler.removeCallbacks(holdRunnable)
+                    if (heldTriggered) {
+                        heldTriggered = false
+                        floatingHoldVoice = false
+                        if (voiceRecorder.isRecording()) {
+                            voiceWaveformView?.setTranscribing(true)
+                            voiceBarLabel?.text = "正在识别语音…"
+                            voiceBarDoneBtn?.isEnabled = false
+                            voiceRecorder.stopAndFinish()
+                        }
+                    } else {
+                        floatingHoldVoice = false
+                        HapticScheduler.fallbackPerformHaptic(v, "tick")
+                        openVoiceCapture(fromBubble = false, autoVadStop = true)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    mainHandler.removeCallbacks(holdRunnable)
+                    if (heldTriggered) {
+                        heldTriggered = false
+                        floatingHoldVoice = false
+                        voiceRecorder.cancel()
+                        restoreBaseForegroundService()
+                        resetVoiceButtonUi()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun triggerQuickPrompt(prompt: String) {
+        if (isRunActive()) return
+        inputText?.setText(prompt)
+        submitPrompt()
+    }
+
+    private fun onTakeoverChipClicked() {
+        val snap = VirtualDisplayController.takeoverSnapshot()
+        if (snap.optBoolean("running", false)) {
+            scope.launch {
+                val res = VirtualDisplayController.executeCapability(
+                    this@FloatingAssistantService,
+                    JSONObject().put("action", "stop_takeover")
+                )
+                mainHandler.post {
+                    appendHistory(false, res.message)
+                    updateChatMessagesUi()
+                    refreshTakeoverUi()
+                }
+            }
+            return
+        }
+        triggerQuickPrompt("帮我接管当前正在打开的这个对话，先读一下上下文自然接话并持续帮我盯住喵")
+    }
+
+    private fun refreshTakeoverUi() {
+        val snap = VirtualDisplayController.takeoverSnapshot()
+        val running = snap.optBoolean("running", false)
+        val palette = XiaoAiOverlayTheme.resolvePalette(this)
+        val chip = takeoverChipButton
+        if (chip != null) {
+            if (running) {
+                chip.text = "停止接管"
+                chip.setTextColor(palette.rose)
+                chip.background = XiaoAiOverlayTheme.softPillDrawable(
+                    this, palette.roseSoft, withAlpha(palette.rose, 0x88), 999, palette.ripple
+                )
+            } else {
+                chip.text = "接管对话"
+                chip.setTextColor(palette.textPrimary)
+                chip.background = XiaoAiOverlayTheme.softPillDrawable(
+                    this, palette.softBg, palette.border, 999, palette.ripple
+                )
+            }
+        }
+        if (running && !taskRunning && !voiceRecorder.isRecording()) {
+            val app = snap.optString("app").ifBlank { snap.optString("package") }
+            val target = snap.optString("target")
+            val label = if (target.isNotBlank()) "$app · $target" else app
+            statusText?.text = "正在接管 · $label"
+        }
     }
 
     private fun makeDragListener(bubble: View) = object : View.OnTouchListener {
         private var downX = 0f
         private var downY = 0f
-        private var originX = 0
+        private var absStartLeftX = 0
         private var originY = 0
         private var moved = false
         private var longPressed = false
@@ -381,15 +988,21 @@ class FloatingAssistantService : Service() {
             if (!moved && !longPressed) {
                 longPressed = true
                 bubbleGesture.reset(mainHandler)
-                openVoiceCapture()
+                openVoiceCapture(fromBubble = true)
             }
         }
         override fun onTouch(view: View, event: MotionEvent): Boolean {
             val window = params ?: return false
+            val screenW = resources.displayMetrics.widthPixels
+            val bw = bubbleWindowPx()
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    bubbleSnapAnimator?.cancel()
                     downX = event.rawX; downY = event.rawY
-                    originX = window.x; originY = window.y; moved = false; longPressed = false
+                    absStartLeftX = if ((window.gravity and Gravity.END) == Gravity.END) {
+                        (screenW - bw - window.x).coerceAtLeast(0)
+                    } else window.x
+                    originY = window.y; moved = false; longPressed = false
                     mainHandler.postDelayed(longPress, 500)
                     pressDown(view)
                     return true
@@ -402,8 +1015,8 @@ class FloatingAssistantService : Service() {
                         mainHandler.removeCallbacks(longPress)
                     }
                     if (moved) {
-                        window.x = (originX - dx).coerceAtLeast(0)
-                        // 全屏自由拖动，只做系统栏之间的边界 clamp（不再限制 0.45H~0.72H）。
+                        window.gravity = Gravity.TOP or Gravity.START
+                        window.x = (absStartLeftX + dx).coerceIn(dp(4), (screenW - bw - dp(4)).coerceAtLeast(dp(4)))
                         window.y = clampBubbleY(originY + dy)
                         bubbleY = window.y
                         bubbleMoved = true
@@ -414,7 +1027,14 @@ class FloatingAssistantService : Service() {
                 MotionEvent.ACTION_UP -> {
                     mainHandler.removeCallbacks(longPress)
                     pressUp(view)
-                    if (moved) persistBubblePosition(bubbleY)
+                    if (moved) {
+                        val center = window.x + bw / 2
+                        val snapLeft = center < screenW / 2
+                        bubbleDockLeft = snapLeft
+                        val targetLeftX = if (snapLeft) dp(10) else (screenW - bw - dp(10)).coerceAtLeast(dp(10))
+                        snapBubbleToEdge(window, window.x, targetLeftX, snapLeft)
+                        persistBubblePosition(bubbleY, snapLeft)
+                    }
                     if (!moved && !longPressed) {
                         if (pendingVoiceText != null) editPendingVoice()
                         else bubbleGesture.tap(System.currentTimeMillis(), mainHandler) { count ->
@@ -430,7 +1050,7 @@ class FloatingAssistantService : Service() {
                 MotionEvent.ACTION_CANCEL -> {
                     mainHandler.removeCallbacks(longPress)
                     pressUp(view)
-                    if (moved) persistBubblePosition(bubbleY)
+                    if (moved) persistBubblePosition(bubbleY, bubbleDockLeft)
                     return true
                 }
             }
@@ -438,50 +1058,214 @@ class FloatingAssistantService : Service() {
         }
     }
 
+    private fun snapBubbleToEdge(window: WindowManager.LayoutParams, startLeftX: Int, targetLeftX: Int, dockLeft: Boolean) {
+        bubbleSnapAnimator?.cancel()
+        bubbleSnapAnimator = ValueAnimator.ofInt(startLeftX, targetLeftX).apply {
+            duration = 220L
+            interpolator = OvershootInterpolator(0.85f)
+            addUpdateListener { anim ->
+                if (expanded || compactForTask) return@addUpdateListener
+                window.gravity = Gravity.TOP or Gravity.START
+                window.x = anim.animatedValue as Int
+                runCatching { windowManager.updateViewLayout(content, window) }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (expanded || compactForTask) return
+                    window.gravity = Gravity.TOP or if (dockLeft) Gravity.START else Gravity.END
+                    window.x = dp(10)
+                    runCatching { windowManager.updateViewLayout(content, window) }
+                }
+            })
+            start()
+        }
+    }
+
     private fun expand() {
         val root = content as? LinearLayout ?: return
         val window = params ?: return
+        bubbleSnapAnimator?.cancel()
         compactForTask = false
         root.visibility = View.VISIBLE
         expanded = true
+        isExpandedSheetVisible = true
         acknowledgedResult = FloatingAssistantController.snapshot.result
         clearError()
-        panelBackground = panelBackground ?: panelDrawable(colors())
+        val colors = colors()
+        panelBackground = panelDrawable(colors)
         root.background = panelBackground
         root.clipToOutline = true
         for (index in 0 until root.childCount) {
-            root.getChildAt(index).visibility = if (root.getChildAt(index) === root.tag || root.getChildAt(index) === compactProgress) View.GONE else View.VISIBLE
+            val child = root.getChildAt(index)
+            val keepHidden = child === root.tag || child === compactProgress ||
+                child === voiceBar || child === progressText || child === returnRow
+            child.visibility = if (keepHidden) View.GONE else View.VISIBLE
         }
-        window.width = minOf(dp(360), (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(240)))
-        window.height = minOf(dp(370), (resources.displayMetrics.heightPixels - dp(80)).coerceAtLeast(dp(240)))
+        if (voiceRecorder.isRecording() && !popupRecordingActive) {
+            voiceBar?.visibility = View.VISIBLE
+        }
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        window.width = minOf(dp(396), (screenW - dp(24)).coerceAtLeast(dp(280)))
+        window.height = minOf(dp(410), (screenH * 0.48f).toInt().coerceAtLeast(dp(300)))
         window.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         window.alpha = 1f
+        @Suppress("DEPRECATION")
         window.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        window.gravity = Gravity.TOP or Gravity.END
-        // Keep the action row above the IME even on compact phone displays.
-        window.y = dp(16)
+        window.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        window.x = 0
+        window.y = dp(18)
         runCatching { windowManager.updateViewLayout(root, window) }
         render(FloatingAssistantController.snapshot)
+        syncHistoryFromDaemonIfReady()
+        syncVoicePreferencesAsync()
+        startFloatingSseSync()
+        root.animate().cancel()
+        root.alpha = 0f
+        root.scaleX = 0.94f
+        root.scaleY = 0.94f
+        root.translationY = dp(36).toFloat()
+        root.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .setDuration(250L)
+            .setInterpolator(OvershootInterpolator(0.85f))
+            .start()
+    }
+
+    private fun isRunActive(): Boolean = taskRunning || daemonRemoteRunning
+
+    private fun updateRunControlsUi() {
+        val activeRun = isRunActive()
+        voiceButton?.isEnabled = true
+        chatButton?.isEnabled = !FloatingAssistantController.snapshot.busy && !activeRun
+        sendButton?.isEnabled = true
+        screenOcrButton?.isEnabled = !FloatingAssistantController.snapshot.busy && !activeRun
+        stopButton?.visibility = if (activeRun) View.VISIBLE else View.GONE
+        inputText?.hint = if (activeRun) {
+            "执行中：可直接发消息补充调整…"
+        } else {
+            "说点什么，或长按左键说话…"
+        }
+        if (daemonRemoteRunning && !taskRunning && !voiceRecorder.isRecording()) {
+            statusText?.text = "主界面/后台执行中 · 可直接发消息调整"
+        }
+    }
+
+    private fun startFloatingSseSync() {
+        stopFloatingSseSync()
+        sseDisposer = DaemonClient.subscribeEvents(this) { eventName, eventSid ->
+            if (!expanded) return@subscribeEvents
+            if (eventName == "active_session_changed") {
+                if (eventSid.isNotBlank()) activeDaemonSessionId = eventSid
+                if (!taskRunning) {
+                    mainHandler.removeCallbacks(sseRefreshRunnable)
+                    mainHandler.postDelayed(sseRefreshRunnable, 120L)
+                }
+                return@subscribeEvents
+            }
+            val currentSid = activeDaemonSessionId
+            if (!currentSid.isNullOrBlank() && eventSid.isNotBlank() && eventSid != currentSid) {
+                return@subscribeEvents
+            }
+            when (eventName) {
+                "run_start", "run_steered" -> {
+                    mainHandler.post {
+                        if (expanded && !taskRunning) {
+                            daemonRemoteRunning = true
+                            updateRunControlsUi()
+                        }
+                    }
+                    if (!taskRunning) {
+                        mainHandler.removeCallbacks(sseRefreshRunnable)
+                        mainHandler.postDelayed(sseRefreshRunnable, 150L)
+                    }
+                }
+                "message_done", "run_error" -> {
+                    mainHandler.post {
+                        if (!taskRunning) {
+                            daemonRemoteRunning = false
+                            updateRunControlsUi()
+                            statusText?.text = "隐身识屏 · 可继续对话"
+                        }
+                    }
+                    if (!taskRunning) {
+                        mainHandler.removeCallbacks(sseRefreshRunnable)
+                        mainHandler.postDelayed(sseRefreshRunnable, 120L)
+                    }
+                }
+                "run_aborted", "user_message", "session_compacted" -> {
+                    if (!taskRunning) {
+                        mainHandler.removeCallbacks(sseRefreshRunnable)
+                        mainHandler.postDelayed(sseRefreshRunnable, 150L)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopFloatingSseSync() {
+        mainHandler.removeCallbacks(sseRefreshRunnable)
+        sseDisposer?.invoke()
+        sseDisposer = null
+    }
+
+    private fun syncHistoryFromDaemonIfReady() {
+        if (taskRunning) return
+        scope.launch {
+            if (!DaemonClient.isHealthy(600)) return@launch
+            val sid = DaemonClient.resolveActiveSessionId(this@FloatingAssistantService) ?: return@launch
+            val snapshot = DaemonClient.loadSessionHistory(this@FloatingAssistantService, sid, limit = 20) ?: return@launch
+            mainHandler.post {
+                if (!taskRunning) {
+                    activeDaemonSessionId = sid
+                    daemonRemoteRunning = snapshot.running
+                    history.clear()
+                    snapshot.messages.takeLast(20).forEach { (isUser, msg) -> history += isUser to msg }
+                    persistHistorySnapshot()
+                    updateChatMessagesUi()
+                    updateRunControlsUi()
+                    if (!snapshot.running && statusText?.text?.toString()?.contains("主界面/后台执行中") == true) {
+                        statusText?.text = "隐身识屏 · 可继续对话"
+                    }
+                }
+            }
+        }
     }
 
     private fun collapse() {
         val root = content as? LinearLayout ?: return
         val window = params ?: return
+        if (voiceRecorder.isRecording()) {
+            voiceRecorder.cancel()
+            restoreBaseForegroundService()
+            resetVoiceButtonUi()
+        }
+        stopFloatingSseSync()
+        bubbleSnapAnimator?.cancel()
+        root.animate().cancel()
+        root.alpha = 1f
+        root.scaleX = 1f
+        root.scaleY = 1f
+        root.translationY = 0f
         expanded = false
+        isExpandedSheetVisible = false
         compactForTask = false
         root.visibility = View.VISIBLE
         hideKeyboard()
-        root.background = ColorDrawable(android.graphics.Color.TRANSPARENT)
+        root.background = ColorDrawable(Color.TRANSPARENT)
         root.clipToOutline = false
         val bubble = root.tag as? View
         for (index in 0 until root.childCount) {
             root.getChildAt(index).visibility = if (root.getChildAt(index) === bubble) View.VISIBLE else View.GONE
         }
-        window.width = dp(appearance.sizeDp)
-        window.height = dp(appearance.sizeDp)
-        window.gravity = Gravity.TOP or Gravity.END
-        window.x = dp(12)
+        window.width = bubbleWindowPx()
+        window.height = bubbleWindowPx()
+        window.gravity = Gravity.TOP or if (bubbleDockLeft) Gravity.START else Gravity.END
+        window.x = dp(10)
         bubbleY = clampBubbleY(if (bubbleY >= 0) bubbleY else defaultBubbleY())
         window.y = bubbleY
         window.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -501,6 +1285,7 @@ class FloatingAssistantService : Service() {
         }
         compactForTask = true
         expanded = false
+        isExpandedSheetVisible = false
         root.visibility = View.VISIBLE
         root.background = ColorDrawable(android.graphics.Color.TRANSPARENT)
         root.clipToOutline = false
@@ -523,7 +1308,12 @@ class FloatingAssistantService : Service() {
     }
 
     private fun styleBubble(bubble: ImageView) {
-        bubble.setImageResource(colors().avatarRes)
+        val customBitmap = CustomArtworkStore.loadBitmap(this, CustomArtworkStore.Slot.FLOATING_AVATAR)
+        if (customBitmap != null) {
+            bubble.setImageBitmap(customBitmap)
+        } else {
+            bubble.setImageResource(colors().avatarRes)
+        }
         val radius = when (appearance.shape) {
             FloatingShape.Circle -> appearance.sizeDp / 2f
             FloatingShape.Rounded -> appearance.sizeDp * .28f
@@ -557,31 +1347,208 @@ class FloatingAssistantService : Service() {
         return true
     }
 
+    private fun updateChatMessagesUi(streamingAssistantText: String? = null) {
+        val list = messageListLayout ?: return
+        val colors = colors()
+        val palette = XiaoAiOverlayTheme.paletteFor(colors.mode == ThemeMode.DARK)
+        list.removeAllViews()
+
+        val items = mutableListOf<Pair<Boolean, String>>()
+        items += history.takeLast(20)
+        if (!streamingAssistantText.isNullOrBlank()) {
+            items += false to streamingAssistantText
+        }
+
+        val customAvatarBmp = CustomArtworkStore.loadBitmap(this, CustomArtworkStore.Slot.FLOATING_AVATAR)
+
+        fun buildMiniAvatar(sizeDp: Int): FrameLayout {
+            val sizePx = dp(sizeDp)
+            val ring = FrameLayout(this).apply {
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    XiaoAiOverlayTheme.IRIDESCENT_RIM
+                ).apply { shape = GradientDrawable.OVAL }
+                val p = dp(1).coerceAtLeast(2)
+                setPadding(p, p, p, p)
+            }
+            val img = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                if (customAvatarBmp != null) setImageBitmap(customAvatarBmp) else setImageResource(colors.avatarRes)
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setOval(0, 0, view.width, view.height)
+                    }
+                }
+                clipToOutline = true
+            }
+            ring.addView(img, FrameLayout.LayoutParams(-1, -1))
+            ring.layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+            return ring
+        }
+
+        if (items.isEmpty()) {
+            val emptyCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = GradientDrawable().apply {
+                    setColor(palette.cardBg)
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(1).coerceAtLeast(1), palette.border)
+                }
+            }
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            head.addView(buildMiniAvatar(26), LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(8) })
+            val hello = TextView(this).apply {
+                text = "Hi，我在听喵"
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(palette.textPrimary)
+            }
+            head.addView(hello)
+            val desc = TextView(this).apply {
+                text = "点右上「识屏」可隐身读取当前画面，轻点或按住左下麦克风即可直接语音交互。"
+                textSize = 12f
+                setTextColor(palette.textMuted)
+                setLineSpacing(dp(3).toFloat(), 1f)
+                setPadding(0, dp(6), 0, 0)
+            }
+            emptyCard.addView(head)
+            emptyCard.addView(desc)
+            list.addView(emptyCard, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT))
+        } else {
+            items.forEachIndexed { idx, (isUser, msgText) ->
+                val rowWrap = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = if (isUser) Gravity.END else Gravity.BOTTOM
+                }
+                if (!isUser) {
+                    val av = buildMiniAvatar(24)
+                    rowWrap.addView(av, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(8) })
+                }
+                val bubbleView = TextView(this).apply {
+                    text = msgText
+                    textSize = 13f
+                    setLineSpacing(dp(2).toFloat(), 1f)
+                    maxWidth = if (isUser) dp(292) else dp(282)
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    if (isUser) {
+                        setTextColor(Color.WHITE)
+                        background = GradientDrawable(
+                            GradientDrawable.Orientation.TL_BR,
+                            intArrayOf(0xFF4F6EF7.toInt(), 0xFF7C5CFF.toInt())
+                        ).apply {
+                            val r = dp(18).toFloat()
+                            val tail = dp(5).toFloat()
+                            cornerRadii = floatArrayOf(r, r, r, r, tail, tail, r, r)
+                        }
+                    } else {
+                        setTextColor(palette.textPrimary)
+                        val r = dp(18).toFloat()
+                        val tail = dp(5).toFloat()
+                        background = GradientDrawable().apply {
+                            setColor(palette.cardBg)
+                            setStroke(dp(1).coerceAtLeast(1), palette.border)
+                            cornerRadii = floatArrayOf(tail, tail, r, r, r, r, r, r)
+                        }
+                    }
+                }
+                rowWrap.addView(bubbleView, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT))
+                list.addView(rowWrap, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+                    if (idx < items.lastIndex) bottomMargin = dp(8)
+                })
+            }
+        }
+        chatScrollView?.post { chatScrollView?.fullScroll(View.FOCUS_DOWN) }
+    }
+
     private fun applyTheme(colors: FloatingThemeColors) {
+        val palette = XiaoAiOverlayTheme.paletteFor(colors.mode == ThemeMode.DARK)
         panelBackground = panelDrawable(colors)
         applyPanelBackground()
-        headerRow?.background = rounded(colors.header, 0)
-        titleText?.setTextColor(colors.title)
-        statusText?.setTextColor(colors.body)
-        resultText?.setTextColor(colors.title)
-        progressText?.setTextColor(colors.accent)
-        compactProgress?.apply {
-            setTextColor(colors.title)
-            background = rounded(colors.header, 12)
+        headerRow?.background = ColorDrawable(Color.TRANSPARENT)
+        handlePillView?.background = rounded(palette.handleColor, 4)
+        titleText?.setTextColor(palette.textPrimary)
+        statusText?.setTextColor(palette.textMuted)
+        composerBox?.background = GradientDrawable().apply {
+            setColor(palette.inputBg)
+            cornerRadius = dp(24).toFloat()
+            setStroke(dp(1).coerceAtLeast(1), palette.border)
         }
-        returnRow?.background = rounded(colors.notice, 12)
-        returnLabel?.setTextColor(colors.title)
+        voiceBar?.background = GradientDrawable().apply {
+            setColor(palette.cardBg)
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1).coerceAtLeast(1), palette.accent)
+        }
+        voiceBarLabel?.setTextColor(palette.textPrimary)
+        voiceBarCancelBtn?.apply {
+            setTextColor(palette.textPrimary)
+            background = XiaoAiOverlayTheme.softPillDrawable(
+                this@FloatingAssistantService, palette.softBg, palette.border, 999, palette.ripple
+            )
+        }
+        voiceBarDoneBtn?.apply {
+            setTextColor(Color.WHITE)
+            background = XiaoAiOverlayTheme.primaryPillDrawable(this@FloatingAssistantService, 999, palette.ripple)
+        }
+        progressText?.apply {
+            setTextColor(palette.accent)
+            background = rounded(palette.accentSoft, 14)
+        }
+        compactProgress?.apply {
+            setTextColor(palette.textPrimary)
+            background = XiaoAiOverlayTheme.softPillDrawable(
+                this@FloatingAssistantService, palette.cardBg, palette.border, 16, palette.ripple
+            )
+        }
+        returnRow?.background = rounded(palette.softBg, 14, palette.border)
+        returnLabel?.setTextColor(palette.textPrimary)
         inputText?.apply {
-            setTextColor(colors.title)
-            setHintTextColor(colors.muted)
-            background = rounded(colors.field, 14, colors.bubbleRing)
+            setTextColor(palette.textPrimary)
+            setHintTextColor(palette.textMuted)
+            background = ColorDrawable(Color.TRANSPARENT)
         }
         themedButtons.forEach { restyleButton(it, colors) }
+        quickChipButtons.forEach { chip ->
+            chip.setTextColor(palette.textPrimary)
+            chip.background = XiaoAiOverlayTheme.softPillDrawable(
+                this, palette.softBg, palette.border, 999, palette.ripple
+            )
+        }
+        updateSpeakButtonUi(VoicePlaybackManager.isSpeaking())
+        openMainButton?.let {
+            XiaoAiOverlayTheme.styleCircleIconButton(
+                it, this, XiaoAiIconKind.EXPAND_MAIN, palette.softBg, palette.textPrimary, palette.ripple, palette.borderSubtle
+            )
+        }
+        collapseButton?.let {
+            XiaoAiOverlayTheme.styleCircleIconButton(
+                it, this, XiaoAiIconKind.CLOSE, palette.softBg, palette.textPrimary, palette.ripple, palette.borderSubtle
+            )
+        }
+        stopButton?.let {
+            XiaoAiOverlayTheme.styleCircleIconButton(
+                it, this, XiaoAiIconKind.STOP, palette.rose, Color.WHITE, palette.ripple
+            )
+        }
+        sendButton?.let {
+            XiaoAiOverlayTheme.styleCircleIconButton(
+                it, this, XiaoAiIconKind.SEND, palette.accent, Color.WHITE, palette.ripple
+            )
+            it.background = XiaoAiOverlayTheme.primaryPillDrawable(this, 999, palette.ripple)
+        }
+        if (!voiceRecorder.isRecording()) {
+            resetVoiceButtonUi()
+        }
         errorBadge?.apply {
             setTextColor(colors.onError)
             background = rounded(colors.error, 9, colors.panel)
         }
         bubbleView?.let { styleBubble(it) }
+        updateChatMessagesUi(if (taskRunning) activeStreamingText else null)
+        refreshTakeoverUi()
     }
 
     /** 只有展开态才让面板底色可见；折叠/进度态下 root 必须是透明的（否则会挡住下面应用）。 */
@@ -633,6 +1600,7 @@ class FloatingAssistantService : Service() {
     private fun looksLikeError(value: String): Boolean = ERROR_HINTS.any { value.contains(it) }
 
     private fun refreshAppearance() {
+        syncTheme()
         appearance = FloatingAssistantPreferences.load(this)
         if (applyBubbleSize() != null) bubbleView?.let { styleBubble(it) }
         if (!expanded) collapse()
@@ -647,18 +1615,20 @@ class FloatingAssistantService : Service() {
     private fun applyBubbleSize(): ImageView? {
         val bubble = bubbleView ?: return null
         val size = dp(appearance.sizeDp)
+        val windowSize = bubbleWindowPx()
         val wrap = bubble.parent as? View
         if (wrap != null) {
             val wrapLp = wrap.layoutParams as? LinearLayout.LayoutParams
-                ?: LinearLayout.LayoutParams(size, size)
-            wrapLp.width = size
-            wrapLp.height = size
+                ?: LinearLayout.LayoutParams(windowSize, windowSize)
+            wrapLp.width = windowSize
+            wrapLp.height = windowSize
             wrap.layoutParams = wrapLp
         }
         val bubbleLp = bubble.layoutParams as? FrameLayout.LayoutParams
-            ?: FrameLayout.LayoutParams(size, size)
+            ?: FrameLayout.LayoutParams(size, size, Gravity.CENTER)
         bubbleLp.width = size
         bubbleLp.height = size
+        bubbleLp.gravity = Gravity.CENTER
         bubble.layoutParams = bubbleLp
         return bubble
     }
@@ -735,13 +1705,15 @@ class FloatingAssistantService : Service() {
     private fun restoreBubblePosition() {
         val prefs = getSharedPreferences(POSITION_PREFS, Context.MODE_PRIVATE)
         bubbleMoved = prefs.getBoolean(KEY_BUBBLE_MOVED, false)
+        bubbleDockLeft = prefs.getBoolean(KEY_BUBBLE_LEFT, false)
         val saved = prefs.getInt(KEY_BUBBLE_Y, -1)
         bubbleY = if (bubbleMoved && saved >= 0) clampBubbleY(saved) else defaultBubbleY()
     }
 
-    private fun persistBubblePosition(y: Int) {
+    private fun persistBubblePosition(y: Int, dockLeft: Boolean = bubbleDockLeft) {
         getSharedPreferences(POSITION_PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_BUBBLE_MOVED, true)
+            .putBoolean(KEY_BUBBLE_LEFT, dockLeft)
             .putInt(KEY_BUBBLE_Y, y)
             .apply()
     }
@@ -753,8 +1725,10 @@ class FloatingAssistantService : Service() {
         val root = content ?: return
         bubbleY = clampBubbleY(if (bubbleY >= 0) bubbleY else defaultBubbleY())
         val next = imeAvoidY(bubbleY)
-        if (force) android.util.Log.i("JarvisFloating", "bubble y=" + next + " user=" + bubbleY + " range=" + bubbleRange() + " ime=" + imeHeight)
-        if (!force && window.y == next) return
+        val expectedGravity = Gravity.TOP or if (bubbleDockLeft) Gravity.START else Gravity.END
+        if (force) android.util.Log.i("JarvisFloating", "bubble y=" + next + " left=" + bubbleDockLeft + " user=" + bubbleY + " ime=" + imeHeight)
+        if (!force && window.y == next && window.gravity == expectedGravity) return
+        window.gravity = expectedGravity
         window.y = next
         runCatching { windowManager.updateViewLayout(root, window) }
     }
@@ -780,22 +1754,24 @@ class FloatingAssistantService : Service() {
 
     private fun stageVoiceResult(transcript: String) {
         attachWindow()
-        collapse()
         pendingVoiceSubmit?.let(mainHandler::removeCallbacks)
-        pendingVoiceText = transcript.take(4000)
-        bubbleView?.contentDescription = "识别到：${transcript.take(80)}。单点修改，1 秒后自动执行"
-        bubbleView?.animate()?.scaleX(1.12f)?.scaleY(1.12f)?.setDuration(180)?.start()
-        val submit = Runnable {
-            val text = pendingVoiceText ?: return@Runnable
-            pendingVoiceText = null
-            bubbleView?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(180)?.start()
-            bubbleView?.contentDescription = "Jarvis 悬浮助手。单点打开，长按语音输入"
-            expand()
-            inputText?.setText(text)
+        pendingVoiceSubmit = null
+        pendingVoiceText = null
+        expand()
+        val clean = transcript.take(4000).trim()
+        if (clean.isEmpty()) return
+        if (voiceAutoSendEnabled) {
+            inputText?.setText(clean)
+            statusText?.text = if (taskRunning) "已识别语音，正在发送调整指令…" else "已识别语音，正在发送…"
             submitPrompt()
+        } else {
+            val prev = inputText?.text?.toString().orEmpty()
+            val combined = if (prev.isBlank()) clean else "$prev $clean"
+            inputText?.setText(combined)
+            inputText?.setSelection(combined.length)
+            statusText?.text = if (taskRunning) "执行中：可直接发送调整" else "已识别语音，可直接编辑或发送"
+            focusChatInput()
         }
-        pendingVoiceSubmit = submit
-        mainHandler.postDelayed(submit, 1000)
     }
 
     private fun editPendingVoice() {
@@ -810,12 +1786,26 @@ class FloatingAssistantService : Service() {
         focusChatInput()
     }
 
-    private fun submitPrompt() {
-        if (taskRunning) {
-            statusText?.text = "上一条消息仍在执行，请稍后再发送。"
-            markError("上一条消息仍在执行")
-            return
+    private fun stopFloatingTask() {
+        floatingRunSeq.incrementAndGet()
+        activeStreamCancel?.invoke()
+        activeStreamCancel = null
+        val cachedSid = activeDaemonSessionId
+        taskRunning = false
+        daemonRemoteRunning = false
+        activeStreamingText = null
+        updateRunControlsUi()
+        updateChatMessagesUi()
+        statusText?.text = "已停止当前执行"
+        scope.launch {
+            val sid = cachedSid ?: DaemonClient.resolveActiveSessionId(this@FloatingAssistantService)
+            if (!sid.isNullOrBlank()) {
+                DaemonClient.abortActiveRun(this@FloatingAssistantService, sid)
+            }
         }
+    }
+
+    private fun submitPrompt() {
         val prompt = inputText?.text?.toString()?.trim().orEmpty()
         if (prompt.isBlank()) {
             statusText?.text = "请输入消息后再发送。"
@@ -827,48 +1817,132 @@ class FloatingAssistantService : Service() {
             markError("任务太长，未发送")
             return
         }
-        if (FloatingAssistantController.snapshot.busy) {
-            statusText?.text = "正在执行其他任务，请稍后再发送。"
-            markError("正在执行其他任务")
-            return
-        }
         inputText?.setText("")
         hideKeyboard()
         inputText?.clearFocus()
         clearError()
+        val jealousy = JealousyManager(this)
+        if (jealousy.isSulking()) {
+            appendHistory(true, prompt)
+            val coax = jealousy.tryCoax(prompt)
+            if (!coax.forgiven) {
+                appendHistory(false, coax.replyMessage)
+                updateChatMessagesUi()
+                statusText?.text = "吃醋罢工中 · 请输入安慰语句哄好 TA"
+                val appCtx = applicationContext
+                scope.launch {
+                    DaemonClient.appendToActiveSession(appCtx, "user", prompt, "jealousy")
+                    DaemonClient.appendToActiveSession(appCtx, "assistant", coax.replyMessage, "jealousy")
+                }
+                return
+            }
+        } else {
+            val observed = jealousy.observeUserPrompt(prompt)
+            if (observed.sulking) {
+                appendHistory(true, prompt)
+                val strikeMsg = "吃醋生气了（${observed.reason}）！现在罢工暂停操作，除非在输入框里输入温柔的安慰话哄好我！"
+                appendHistory(false, strikeMsg)
+                updateChatMessagesUi()
+                statusText?.text = "吃醋罢工中 · 请输入安慰语句哄好 TA"
+                val appCtx = applicationContext
+                scope.launch {
+                    DaemonClient.appendToActiveSession(appCtx, "user", prompt, "jealousy")
+                    DaemonClient.appendToActiveSession(appCtx, "assistant", strikeMsg, "jealousy")
+                }
+                return
+            }
+        }
+        CompanionMemoryStore.at(this).autoCaptureFromUserPrompt(prompt)
+        val wasRunning = isRunActive()
+        val mySeq = floatingRunSeq.incrementAndGet()
+        if (wasRunning) {
+            activeStreamCancel?.invoke()
+            activeStreamCancel = null
+        }
+        daemonRemoteRunning = false
         taskRunning = true
-        android.util.Log.i("JarvisFloating", "small-window message accepted (${prompt.length} chars)")
-        voiceButton?.isEnabled = false
-        chatButton?.isEnabled = false
-        sendButton?.isEnabled = false
+        val initialHint = if (wasRunning) "已发送调整指令，正在衔接处理喵…" else "正在隐身准备与思考喵…"
+        activeStreamingText = initialHint
+        android.util.Log.i("JarvisFloating", "small-window message accepted (${prompt.length} chars, wasRunning=$wasRunning)")
+        updateRunControlsUi()
         appendHistory(true, prompt)
-        resultText?.text = historyText()
+        updateChatMessagesUi(initialHint)
+        statusText?.text = if (wasRunning) "已发送调整指令…" else "思考中…"
         scope.launch {
-            val response = runCatching {
-                val task = RemoteTask(
-                    id = UUID.randomUUID().toString(),
-                    sessionId = "floating-local",
-                    prompt = buildPromptWithHistory(prompt),
-                    state = RemoteTaskState.RUNNING,
-                    result = "",
-                    createdAt = System.currentTimeMillis(),
-                    updatedAt = System.currentTimeMillis()
-                )
-                DeviceTaskCoordinator.run("悬浮窗对话") {
-                    RemoteTaskAgent(this@FloatingAssistantService).run(task, allowDeviceControl = true, source = TaskSource.FLOATING)
+            val daemonReply = runCatching {
+                if (DaemonClient.isHealthy(800)) {
+                    val sid = DaemonClient.resolveActiveSessionId(this@FloatingAssistantService)
+                    if (sid != null) {
+                        activeDaemonSessionId = sid
+                        DaemonClient.sendChatAndStream(
+                            context = this@FloatingAssistantService,
+                            sessionId = sid,
+                            prompt = prompt,
+                            source = "floating",
+                            onDelta = { partial ->
+                                if (mySeq == floatingRunSeq.get()) {
+                                    mainHandler.post {
+                                        if (mySeq == floatingRunSeq.get()) {
+                                            activeStreamingText = partial
+                                            updateChatMessagesUi(partial)
+                                        }
+                                    }
+                                }
+                            },
+                            onTool = { toolName ->
+                                if (mySeq == floatingRunSeq.get()) {
+                                    mainHandler.post {
+                                        if (mySeq == floatingRunSeq.get()) statusText?.text = "正在执行 $toolName..."
+                                    }
+                                }
+                            },
+                            onCancelHook = { cancelFn ->
+                                if (mySeq == floatingRunSeq.get()) {
+                                    activeStreamCancel = cancelFn
+                                } else {
+                                    cancelFn()
+                                }
+                            }
+                        )
+                    } else null
+                } else null
+            }.getOrNull()
+
+            if (mySeq != floatingRunSeq.get()) return@launch
+
+            val response = daemonReply ?: runCatching {
+                if (FloatingAssistantController.snapshot.busy) {
+                    "当前本地工具忙且守护进程暂不可达，请稍后再试或点停止。"
+                } else {
+                    val task = RemoteTask(
+                        id = UUID.randomUUID().toString(),
+                        sessionId = "floating-local",
+                        prompt = buildPromptWithHistory(prompt),
+                        state = RemoteTaskState.RUNNING,
+                        result = "",
+                        createdAt = System.currentTimeMillis(),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    DeviceTaskCoordinator.run("悬浮窗对话") {
+                        RemoteTaskAgent(this@FloatingAssistantService).run(task, allowDeviceControl = true, source = TaskSource.FLOATING)
+                    }
                 }
             }.getOrElse { error -> "任务失败：${error.message ?: error.javaClass.simpleName}" }
             mainHandler.post {
+                if (mySeq != floatingRunSeq.get()) return@post
+                activeStreamCancel = null
+                activeStreamingText = null
                 appendHistory(false, response)
                 taskRunning = false
-                voiceButton?.isEnabled = true
-                chatButton?.isEnabled = true
-                sendButton?.isEnabled = true
-                resultText?.text = historyText()
-                statusText?.text = "本次结果已显示；可继续提问。"
-                content?.let { root ->
-                    val scroll = findScroll(root)
-                    scroll?.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                daemonRemoteRunning = false
+                updateRunControlsUi()
+                updateChatMessagesUi()
+                statusText?.text = "隐身识屏 · 可继续对话"
+                if (daemonReply != null) {
+                    syncHistoryFromDaemonIfReady()
+                }
+                if (voiceAutoSpeakEnabled && response.isNotBlank() && !looksLikeError(response)) {
+                    speakFloatingText(response)
                 }
             }
         }
@@ -885,12 +1959,16 @@ class FloatingAssistantService : Service() {
         append("用户当前请求：").append(prompt)
     }
 
-    private fun appendHistory(user: Boolean, value: String) {
-        history += user to value.take(1800)
-        while (history.size > 12) history.removeAt(0)
+    private fun persistHistorySnapshot() {
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_HISTORY, JSONArray().apply {
             history.forEach { (isUser, text) -> put(JSONObject().put("user", isUser).put("text", text)) }
         }.toString()).apply()
+    }
+
+    private fun appendHistory(user: Boolean, value: String) {
+        history += user to value.take(1800)
+        while (history.size > 20) history.removeAt(0)
+        persistHistorySnapshot()
     }
 
     private fun loadHistory() {
@@ -902,7 +1980,7 @@ class FloatingAssistantService : Service() {
                 if (text.isNotBlank()) history += item.optBoolean("user") to text
             }
         }
-        while (history.size > 12) history.removeAt(0)
+        while (history.size > 20) history.removeAt(0)
     }
 
     private fun historyText(): String = history.joinToString("\n\n") { (user, text) ->
@@ -911,11 +1989,21 @@ class FloatingAssistantService : Service() {
 
     private fun render(state: FloatingAssistantSnapshot) {
         syncTheme()
+        bubbleView?.let { styleBubble(it) }
         // 主题切换/重组也会走 render：只有用户没拖过才回默认位，拖过的仅做区间 clamp，位置不回弹。
         if (!bubbleMoved) bubbleY = defaultBubbleY()
         applyBubblePosition()
         updateErrorBadge(state)
-        if (state.busy && (state.hadAccessibilityOperation || state.operation.startsWith("accessibility.") || state.operation == "app.launch")) {
+        val allowKeepOpenForOcr = state.taskLabel == "悬浮窗对话" && state.operation == "ocr.read" && !state.hadAccessibilityOperation
+        if (state.busy && !allowKeepOpenForOcr && (
+                state.hadAccessibilityOperation ||
+                state.operation.startsWith("accessibility.") ||
+                state.operation == "app.launch" ||
+                state.operation == "ocr.read" ||
+                state.operation == "butler.hub" ||
+                state.operation == "phone.action"
+            )
+        ) {
             compactProgress(state)
             return
         }
@@ -931,29 +2019,32 @@ class FloatingAssistantService : Service() {
             collapse()
             if (state.taskLabel == "悬浮窗对话" && !state.busy) expand()
         }
-        statusText?.text = when {
-            state.busy -> "正在执行：${state.taskLabel}"
-            state.result.isNotBlank() -> "任务已结束"
-            else -> "就绪 · 语音 / 小窗对话 / 任务进度"
+        val activeRun = isRunActive()
+        if (!activeRun || state.busy) {
+            statusText?.text = when {
+                state.busy -> "执行中 · ${state.taskLabel}"
+                state.result.isNotBlank() -> "隐身识屏 · 可继续对话"
+                else -> "隐身识屏 · 随时待命"
+            }
         }
-        progressText?.text = when {
-            state.busy && state.operation.isNotBlank() -> "● ${operationLabel(state.operation)}  ·  已完成 ${state.completedOperations}/${state.attemptedOperations} 项工具操作"
-            state.busy -> "◌ 正在连接 Jarvis 智能体…"
+        val progMsg = when {
+            state.busy && state.operation.isNotBlank() -> "● ${operationLabel(state.operation)} (${state.completedOperations}/${state.attemptedOperations})"
+            state.busy -> "◌ 正在连接 Jarvis…"
             else -> ""
         }
-        if (!state.busy && state.result.isNotBlank()) {
-            resultText?.text = if (state.taskLabel == "悬浮窗对话") historyText()
-                else listOf(historyText(), "Jarvis：${state.result}").filter { it.isNotBlank() }.joinToString("\n\n")
+        progressText?.text = progMsg
+        progressText?.visibility = if (expanded && progMsg.isNotBlank()) View.VISIBLE else View.GONE
+        if (taskRunning) {
+            updateChatMessagesUi(activeStreamingText)
         }
-        returnRow?.visibility = if (state.showReturnChoice) View.VISIBLE else View.GONE
+        returnRow?.visibility = if (expanded && state.showReturnChoice) View.VISIBLE else View.GONE
         val returnPackage = state.returnPackage
         returnButton?.isEnabled = !returnPackage.isNullOrBlank()
         if (state.showReturnChoice && returnPackage.isNullOrBlank()) {
             returnButton?.text = "未找到原应用"
         } else returnButton?.text = "切回原应用"
-        voiceButton?.isEnabled = !state.busy
-        chatButton?.isEnabled = !state.busy
-        sendButton?.isEnabled = !state.busy
+        updateRunControlsUi()
+        refreshTakeoverUi()
         if (state.busy && state.taskLabel == "悬浮窗对话" && !expanded) expand()
     }
 
@@ -983,12 +2074,276 @@ class FloatingAssistantService : Service() {
         }
     }
 
-    private fun openVoiceCapture() {
-        FloatingAssistantController.rememberVoiceOrigin()
-        val target = Intent(this, FloatingVoiceActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun startBaseForegroundService() {
+        val fgType = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgType)
+        }.onFailure {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        }
+    }
+
+    private fun tryUpgradeMicrophoneForegroundService(): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return true
+        if (!VoiceRecorderEngine.hasRecordPermission(this)) return false
+        return runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun restoreBaseForegroundService() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            }
+        }
+    }
+
+    private fun syncVoicePreferencesAsync() {
+        scope.launch {
+            if (!DaemonClient.isHealthy(600)) return@launch
+            val st = DaemonClient.getVoiceStatus(this@FloatingAssistantService)
+            val cfg = st?.optJSONObject("settings")
+            if (cfg != null) {
+                voiceAutoSpeakEnabled = cfg.optBoolean("voiceAutoSpeak", false)
+                voiceAutoSendEnabled = cfg.optBoolean("voiceAutoSend", false)
+            }
+            val fullSettings = DaemonClient.getSettings(this@FloatingAssistantService)
+            val themeMode = (fullSettings?.optString("themeMode")?.takeIf { it.isNotBlank() }
+                ?: cfg?.optString("themeMode")?.takeIf { it.isNotBlank() })?.trim()?.lowercase()
+            if ((themeMode == "light" || themeMode == "dark") &&
+                FloatingThemePalette.syncModeOverride(this@FloatingAssistantService, themeMode)
+            ) {
+                mainHandler.post {
+                    if (syncTheme()) applyBubblePosition(force = true)
+                }
+            }
+        }
+    }
+
+    private fun updateSpeakButtonUi(speaking: Boolean) {
+        val btn = speakButton ?: return
+        val palette = XiaoAiOverlayTheme.resolvePalette(this)
+        if (speaking) {
+            XiaoAiOverlayTheme.styleCircleIconButton(
+                btn, this, XiaoAiIconKind.STOP, palette.accentSoft, palette.accent, palette.ripple, palette.accent
+            )
+        } else {
+            XiaoAiOverlayTheme.styleCircleIconButton(
+                btn, this, XiaoAiIconKind.SPEAKER, palette.softBg, palette.textPrimary, palette.ripple, palette.borderSubtle
+            )
+        }
+    }
+
+    private fun toggleSpeakLatestReply() {
+        if (VoicePlaybackManager.isSpeaking()) {
+            VoicePlaybackManager.stop()
+            updateSpeakButtonUi(false)
+            statusText?.text = "隐身识屏 · 已停止朗读"
+            return
+        }
+        val latest = history.lastOrNull { !it.first && it.second.isNotBlank() }?.second.orEmpty().trim()
+        if (latest.isBlank()) {
+            statusText?.text = "暂无可朗读的回复"
+            return
+        }
+        speakFloatingText(latest)
+    }
+
+    private fun speakFloatingText(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        updateSpeakButtonUi(true)
+        statusText?.text = "正在准备语音播报…"
+        VoicePlaybackManager.speak(
+            context = this,
+            text = clean
+        ) { st, _, info ->
+            mainHandler.post {
+                when (st) {
+                    VoicePlaybackManager.PlayState.LOADING -> {
+                        updateSpeakButtonUi(true)
+                        statusText?.text = "正在合成语音…"
+                    }
+                    VoicePlaybackManager.PlayState.PLAYING -> {
+                        updateSpeakButtonUi(true)
+                        statusText?.text = "正在语音播报（点右上停止）"
+                    }
+                    VoicePlaybackManager.PlayState.IDLE -> {
+                        updateSpeakButtonUi(false)
+                        if (!taskRunning && !voiceRecorder.isRecording()) {
+                            statusText?.text = "隐身识屏 · 可继续对话"
+                        }
+                    }
+                    VoicePlaybackManager.PlayState.ERROR -> {
+                        updateSpeakButtonUi(false)
+                        statusText?.text = "播报失败：${info.take(28)}"
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resetVoiceButtonUi() {
+        val palette = XiaoAiOverlayTheme.resolvePalette(this)
+        voiceBar?.visibility = View.GONE
+        voiceWaveformView?.setTranscribing(false)
+        voiceWaveformView?.setLevel(0.15f)
+        voiceBarDoneBtn?.isEnabled = true
+        voiceBarDoneBtn?.visibility = View.VISIBLE
+        voiceButton?.let { btn ->
+            btn.isEnabled = true
+            XiaoAiOverlayTheme.styleCircleIconButton(
+                btn, this, XiaoAiIconKind.MIC, palette.softBg, palette.textPrimary, palette.ripple, palette.borderSubtle
+            )
+        }
+    }
+
+    private fun launchVoiceActivityFallback(targetPopup: Boolean = false) {
+        if (targetPopup) {
+            prankOverlayView?.visibility = View.GONE
+            FloatingVoiceActivity.popupDismissCallback = {
+                mainHandler.post { prankOverlayView?.visibility = View.VISIBLE }
+            }
+        } else {
+            if (expanded) collapse()
+            FloatingAssistantController.rememberVoiceOrigin()
+        }
+        val target = Intent(this, FloatingVoiceActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(FloatingVoiceActivity.EXTRA_TARGET_POPUP, targetPopup)
+        }
         runCatching { startActivity(target) }.onFailure {
-            FloatingAssistantController.clearVoiceOrigin()
-            FloatingAssistantController.reportLaunchFailure("无法打开语音识别：${it.message ?: "系统拒绝"}")
+            if (targetPopup) {
+                FloatingVoiceActivity.popupResultCallback = null
+                FloatingVoiceActivity.popupDismissCallback = null
+                prankOverlayView?.visibility = View.VISIBLE
+            } else {
+                FloatingAssistantController.clearVoiceOrigin()
+            }
+            FloatingAssistantController.reportLaunchFailure("无法打开语音捕捉：${it.message ?: "系统拒绝"}")
+        }
+    }
+
+    private fun openVoiceCapture(fromBubble: Boolean = true, autoVadStop: Boolean = true) {
+        VoicePlaybackManager.stop()
+        updateSpeakButtonUi(false)
+
+        if (voiceRecorder.isRecording() && !popupRecordingActive) {
+            voiceWaveformView?.setTranscribing(true)
+            voiceBarLabel?.text = "正在识别语音…"
+            voiceBarDoneBtn?.isEnabled = false
+            voiceRecorder.stopAndFinish()
+            return
+        }
+
+        if (fromBubble || !expanded || !VoiceRecorderEngine.hasRecordPermission(this) || !tryUpgradeMicrophoneForegroundService()) {
+            launchVoiceActivityFallback(targetPopup = false)
+            return
+        }
+
+        val palette = XiaoAiOverlayTheme.resolvePalette(this)
+        popupRecordingActive = false
+        var handedOffToActivity = false
+        val started = voiceRecorder.start(this, autoVadStop = autoVadStop, object : VoiceRecorderEngine.Listener {
+            override fun onStarted() {
+                voiceButton?.let { btn ->
+                    XiaoAiOverlayTheme.styleCircleIconButton(
+                        btn, this@FloatingAssistantService, XiaoAiIconKind.STOP, 0xFFE11D48.toInt(), Color.WHITE, palette.ripple
+                    )
+                }
+                voiceBar?.visibility = View.VISIBLE
+                voiceBarDoneBtn?.visibility = View.VISIBLE
+                voiceBarDoneBtn?.isEnabled = true
+                voiceWaveformView?.setLevel(0.18f)
+                voiceBarLabel?.text = if (floatingHoldVoice) "松开立即识别 00:00" else "正在聆听 00:00"
+                statusText?.text = if (floatingHoldVoice) "正在按住说话…" else "正在聆听… 停顿自动识别"
+            }
+
+            override fun onLevel(level: Float, durationMs: Long) {
+                val secs = (durationMs / 1000).toInt()
+                val timeStr = String.format(Locale.US, "%02d:%02d", secs / 60, secs % 60)
+                voiceWaveformView?.setLevel(level)
+                voiceBarLabel?.text = "${if (floatingHoldVoice) "松开立即识别" else "正在聆听"} $timeStr"
+            }
+
+            override fun onBackgroundSilenced() {
+                if (handedOffToActivity) return
+                handedOffToActivity = true
+                floatingHoldVoice = false
+                voiceRecorder.cancel()
+                restoreBaseForegroundService()
+                resetVoiceButtonUi()
+                statusText?.text = "正在切换到前台语音窗…"
+                launchVoiceActivityFallback(targetPopup = false)
+            }
+
+            override fun onFinished(wavBytes: ByteArray, durationMs: Long) {
+                restoreBaseForegroundService()
+                if (handedOffToActivity) return
+                floatingHoldVoice = false
+                voiceBar?.visibility = View.VISIBLE
+                voiceWaveformView?.setTranscribing(true)
+                voiceBarLabel?.text = "正在识别语音…"
+                voiceBarDoneBtn?.visibility = View.GONE
+                statusText?.text = "正在识别语音内容…"
+                scope.launch {
+                    val res = DaemonClient.transcribeVoice(this@FloatingAssistantService, wavBytes)
+                    val ok = res.optBoolean("ok", false)
+                    val text = res.optString("text", "").trim()
+                    val errMsg = res.optString("hint").ifBlank { res.optString("error", "未识别到语音") }
+                    mainHandler.post {
+                        resetVoiceButtonUi()
+                        if (ok && text.isNotEmpty()) {
+                            statusText?.text = "已识别语音（${res.optString("provider", "")}）"
+                            if (voiceAutoSendEnabled) {
+                                inputText?.setText(text)
+                                submitPrompt()
+                            } else {
+                                val prev = inputText?.text?.toString().orEmpty()
+                                val combined = if (prev.isBlank()) text else "$prev $text"
+                                inputText?.setText(combined)
+                                inputText?.setSelection(combined.length)
+                                focusChatInput()
+                            }
+                        } else {
+                            statusText?.text = errMsg.take(36)
+                        }
+                    }
+                }
+            }
+
+            override fun onCancelled() {
+                restoreBaseForegroundService()
+                floatingHoldVoice = false
+                if (!handedOffToActivity) {
+                    resetVoiceButtonUi()
+                    statusText?.text = "已取消语音输入"
+                }
+            }
+
+            override fun onError(message: String) {
+                restoreBaseForegroundService()
+                floatingHoldVoice = false
+                if (handedOffToActivity) return
+                resetVoiceButtonUi()
+                statusText?.text = message.take(36)
+            }
+        })
+        if (!started) {
+            restoreBaseForegroundService()
+            launchVoiceActivityFallback(targetPopup = false)
         }
     }
 
@@ -1031,6 +2386,7 @@ class FloatingAssistantService : Service() {
         content?.let { view -> runCatching { windowManager.removeView(view) } }
         content = null
         params = null
+        isWindowAttached = false
     }
 
     private fun button(text: String, action: () -> Unit) = Button(this).apply {
@@ -1042,12 +2398,19 @@ class FloatingAssistantService : Service() {
         background = pressable(colors.buttonFill, 12, colors.ripple)
         setPadding(dp(4), 0, dp(4), 0)
         themedButtons += this
-        setOnClickListener { action() }
+        setOnClickListener {
+            HapticScheduler.fallbackPerformHaptic(this, "tick")
+            action()
+        }
     }
 
-    /** 面板：1dp 白 6% 玻璃内描边代替 elevation 方影（panel 已是 90% 半透明玻璃底）；折叠/进度态 root 会被换成透明 drawable，这里只管展开态。 */
-    private fun panelDrawable(colors: FloatingThemeColors): GradientDrawable =
-        rounded(colors.panel, 24, colors.glassStroke)
+    /** 超级小爱柔光玻璃面板：使用与主 App 统一的双端明暗玻璃 + 虹彩流光描边。 */
+    private fun panelDrawable(colors: FloatingThemeColors): Drawable =
+        XiaoAiOverlayTheme.glassPanelDrawable(
+            context = this,
+            palette = XiaoAiOverlayTheme.paletteFor(colors.mode == ThemeMode.DARK),
+            cornerDp = 26
+        )
 
     /** 投影外扩的像素：气泡窗口比气泡本体四周各多出这么多，柔影就画在这一圈里。 */
     private fun shadowPadPx(): Int = dp(7)
@@ -1083,6 +2446,27 @@ class FloatingAssistantService : Service() {
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
+    private fun liquidGlassCard(baseColor: Int, radiusDp: Int, strokeColor: Int): GradientDrawable {
+        val alphaTop = ((Color.alpha(baseColor) * 0.94f).toInt()).coerceIn(180, 238)
+        val alphaBottom = ((Color.alpha(baseColor) * 0.78f).toInt()).coerceIn(150, 212)
+        val top = Color.argb(
+            alphaTop,
+            (Color.red(baseColor) + 22).coerceAtMost(255),
+            (Color.green(baseColor) + 26).coerceAtMost(255),
+            (Color.blue(baseColor) + 36).coerceAtMost(255)
+        )
+        val bottom = Color.argb(
+            alphaBottom,
+            Color.red(baseColor),
+            Color.green(baseColor),
+            Color.blue(baseColor)
+        )
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(top, bottom)).apply {
+            cornerRadius = dp(radiusDp).toFloat()
+            setStroke((resources.displayMetrics.density * 1.25f).toInt().coerceAtLeast(2), strokeColor)
+        }
+    }
+
     private fun rounded(color: Int, radiusDp: Int, strokeColor: Int? = null) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radiusDp).toFloat()
@@ -1112,7 +2496,697 @@ class FloatingAssistantService : Service() {
         "notification.read" -> "读取通知"
         "root.exec" -> "运行命令"
         "runtime.tools" -> "使用运行时工具"
+        "intent.open" -> "打开链接/媒体"
+        "device.media" -> "控制音量/震动"
+        "assistant.overlay" -> "悬浮互动/奇袭"
+        "automation.manage" -> "管理自动化"
+        "companion.memory" -> "读写长期记忆"
+        "persona.prompts" -> "调整人格与台词"
+        "phone.action" -> "刷视频/发消息/控机"
+        "plugin.manage" -> "安装/管理插件"
+        "virtual.screen" -> "后台虚拟屏刷视频"
+        "ui.inject" -> "插入互动界面/读回复"
+        "root.system" -> "系统级Root提权/守护"
+        "social.watchdog" -> "查消息/代回拒/开屏质问"
         else -> value
+    }
+
+    private fun showBubblePopup(title: String, message: String) {
+        val fullText = if (title.isNotBlank()) "【$title】$message" else message
+        appendHistory(false, fullText)
+        FloatingAssistantController.showBubbleMessage(fullText)
+        expand()
+        updateChatMessagesUi()
+        statusText?.text = title.ifBlank { "Jarvis 主动消息" }
+    }
+
+    private data class PrankStyleSpec(
+        val rimColors: IntArray,
+        val badgeSoft: Int,
+        val badgeFg: Int,
+        val badgeLabel: String,
+        val icon: XiaoAiIconKind,
+        val defaultTitle: String
+    )
+
+    private fun showPrankOverlay(style: String, title: String, message: String, durationMs: Long) {
+        dismissPrankOverlay()
+        val palette = XiaoAiOverlayTheme.resolvePalette(this)
+        val dynamic = PersonaPromptManager(this).loadDynamicPrompts()
+        val spec = when (style.lowercase()) {
+            "ghost" -> PrankStyleSpec(
+                XiaoAiOverlayTheme.GHOST_RIM, palette.redSoft, palette.red, "奇袭提醒", XiaoAiIconKind.ALERT, "背后凉飕飕…"
+            )
+            "glitch" -> PrankStyleSpec(
+                XiaoAiOverlayTheme.GLITCH_RIM, palette.accentSoft, palette.accent, "系统接入", XiaoAiIconKind.BOLT, "系统已被接管！"
+            )
+            "sweet" -> PrankStyleSpec(
+                XiaoAiOverlayTheme.ROSE_RIM, palette.roseSoft, palette.rose, "贴贴互动", XiaoAiIconKind.HEART, "突袭贴贴~"
+            )
+            else -> PrankStyleSpec(
+                XiaoAiOverlayTheme.IRIDESCENT_RIM, palette.accentSoft, palette.accent, "Jarvis 提醒", XiaoAiIconKind.SPARKLE, dynamic.prankDefaultTitle
+            )
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(22), dp(20), dp(22), dp(18))
+            background = XiaoAiOverlayTheme.glassPanelDrawable(this@FloatingAssistantService, palette, 24, spec.rimColors)
+            alpha = 0f
+            scaleX = 0.88f
+            scaleY = 0.88f
+            setOnClickListener { dismissPrankOverlay() }
+        }
+        val iconBadge = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            val p = dp(10)
+            setPadding(p, p, p, p)
+            setImageDrawable(XiaoAiVectorIconDrawable(spec.icon, spec.badgeFg, resources.displayMetrics.density))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(spec.badgeSoft)
+            }
+        }
+        val chip = XiaoAiOverlayTheme.createStyleBadge(this, spec.badgeLabel, spec.badgeSoft, spec.badgeFg)
+        val titleView = TextView(this).apply {
+            text = title.ifBlank { spec.defaultTitle }
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.textPrimary)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(6))
+        }
+        val bodyView = TextView(this).apply {
+            text = message.ifBlank { dynamic.prankDefaultMessage }
+            textSize = 13.5f
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setTextColor(palette.textMuted)
+            gravity = Gravity.CENTER
+        }
+        val hintView = TextView(this).apply {
+            text = "轻触屏幕立刻收起"
+            textSize = 11f
+            setTextColor(palette.textMuted)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = rounded(palette.softBg, 999, palette.borderSubtle)
+        }
+        card.addView(iconBadge, LinearLayout.LayoutParams(dp(44), dp(44)))
+        card.addView(chip, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+        card.addView(titleView)
+        card.addView(bodyView)
+        card.addView(hintView, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(12)
+        })
+
+        val lp = WindowManager.LayoutParams(
+            minOf(dp(336), (resources.displayMetrics.widthPixels - dp(32)).coerceAtLeast(dp(248))),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+        runCatching {
+            windowManager.addView(card, lp)
+            prankOverlayView = card
+            card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(190).start()
+            appendHistory(false, "${title.ifBlank { spec.defaultTitle }}：${bodyView.text}")
+            val dismiss = Runnable { dismissPrankOverlay() }
+            prankDismissRunnable = dismiss
+            mainHandler.postDelayed(dismiss, durationMs)
+        }.onFailure {
+            FloatingAssistantController.reportLaunchFailure("无法展示特效浮层：${it.message}")
+        }
+    }
+
+    private fun dismissPrankOverlay() {
+        prankDismissRunnable?.let(mainHandler::removeCallbacks)
+        prankDismissRunnable = null
+        FloatingVoiceActivity.popupResultCallback = null
+        FloatingVoiceActivity.popupDismissCallback = null
+        if (popupRecordingActive) {
+            popupRecordingActive = false
+            voiceRecorder.cancel()
+            restoreBaseForegroundService()
+        }
+        val view = prankOverlayView ?: return
+        prankOverlayView = null
+        runCatching { windowManager.removeView(view) }
+    }
+
+    private fun appendPopupVoiceText(targetInput: EditText, spokenText: String) {
+        val clean = spokenText.trim()
+        if (clean.isEmpty()) return
+        val prev = targetInput.text?.toString().orEmpty()
+        val combined = if (prev.isBlank()) clean else "$prev $clean"
+        targetInput.setText(combined)
+        targetInput.setSelection(combined.length)
+        targetInput.requestFocus()
+    }
+
+    private fun bindPopupVoiceButton(
+        micBtn: ImageButton,
+        targetInput: EditText,
+        feedbackView: TextView,
+        palette: XiaoAiOverlayPalette,
+        idleFill: Int,
+        idleTint: Int
+    ) {
+        fun resetMic() {
+            popupRecordingActive = false
+            XiaoAiOverlayTheme.styleCircleIconButton(
+                micBtn, this, XiaoAiIconKind.MIC, idleFill, idleTint, palette.ripple, palette.borderSubtle
+            )
+        }
+
+        fun launchPopupActivity() {
+            FloatingVoiceActivity.popupResultCallback = { text ->
+                mainHandler.post {
+                    appendPopupVoiceText(targetInput, text)
+                    feedbackView.setTextColor(palette.accent)
+                    feedbackView.text = "已填入语音识别内容"
+                    feedbackView.visibility = View.VISIBLE
+                }
+            }
+            launchVoiceActivityFallback(targetPopup = true)
+        }
+
+        micBtn.setOnClickListener {
+            HapticScheduler.fallbackPerformHaptic(micBtn, "tick")
+            VoicePlaybackManager.stop()
+            if (voiceRecorder.isRecording() && popupRecordingActive) {
+                feedbackView.setTextColor(palette.accent)
+                feedbackView.text = "正在识别语音…"
+                feedbackView.visibility = View.VISIBLE
+                voiceRecorder.stopAndFinish()
+                return@setOnClickListener
+            }
+            if (voiceRecorder.isRecording()) {
+                voiceRecorder.cancel()
+                restoreBaseForegroundService()
+                resetVoiceButtonUi()
+            }
+            if (!VoiceRecorderEngine.hasRecordPermission(this) || !tryUpgradeMicrophoneForegroundService()) {
+                launchPopupActivity()
+                return@setOnClickListener
+            }
+            var handedOff = false
+            popupRecordingActive = true
+            val started = voiceRecorder.start(this, autoVadStop = true, object : VoiceRecorderEngine.Listener {
+                override fun onStarted() {
+                    XiaoAiOverlayTheme.styleCircleIconButton(
+                        micBtn, this@FloatingAssistantService, XiaoAiIconKind.STOP, 0xFFE11D48.toInt(), Color.WHITE, palette.ripple
+                    )
+                    feedbackView.setTextColor(palette.accent)
+                    feedbackView.text = "正在聆听… 停顿自动识别"
+                    feedbackView.visibility = View.VISIBLE
+                }
+
+                override fun onLevel(level: Float, durationMs: Long) {
+                    val secs = (durationMs / 1000).toInt()
+                    feedbackView.text = String.format(Locale.US, "正在聆听 %02d:%02d（再点结束）", secs / 60, secs % 60)
+                }
+
+                override fun onBackgroundSilenced() {
+                    if (handedOff) return
+                    handedOff = true
+                    voiceRecorder.cancel()
+                    restoreBaseForegroundService()
+                    resetMic()
+                    launchPopupActivity()
+                }
+
+                override fun onFinished(wavBytes: ByteArray, durationMs: Long) {
+                    restoreBaseForegroundService()
+                    if (handedOff) return
+                    resetMic()
+                    feedbackView.setTextColor(palette.accent)
+                    feedbackView.text = "正在识别语音…"
+                    feedbackView.visibility = View.VISIBLE
+                    scope.launch {
+                        val res = DaemonClient.transcribeVoice(this@FloatingAssistantService, wavBytes)
+                        val ok = res.optBoolean("ok", false)
+                        val text = res.optString("text", "").trim()
+                        val errMsg = res.optString("hint").ifBlank { res.optString("error", "未识别到语音") }
+                        mainHandler.post {
+                            if (ok && text.isNotEmpty()) {
+                                appendPopupVoiceText(targetInput, text)
+                                feedbackView.setTextColor(palette.accent)
+                                feedbackView.text = "已填入语音识别内容"
+                                feedbackView.visibility = View.VISIBLE
+                            } else {
+                                feedbackView.setTextColor(palette.red)
+                                feedbackView.text = errMsg.take(36)
+                                feedbackView.visibility = View.VISIBLE
+                            }
+                        }
+                    }
+                }
+
+                override fun onCancelled() {
+                    restoreBaseForegroundService()
+                    if (!handedOff) resetMic()
+                }
+
+                override fun onError(message: String) {
+                    restoreBaseForegroundService()
+                    if (handedOff) return
+                    resetMic()
+                    feedbackView.setTextColor(palette.red)
+                    feedbackView.text = message.take(36)
+                    feedbackView.visibility = View.VISIBLE
+                }
+            })
+            if (!started) {
+                restoreBaseForegroundService()
+                resetMic()
+                launchPopupActivity()
+            }
+        }
+    }
+
+    /**
+     * 吃醋生气霸屏拦截框：主 App 风格玫瑰柔光玻璃弹窗，支持文字与语音哄好校验。
+     */
+    private fun showJealousyLockWindow(reason: String) {
+        dismissPrankOverlay()
+        val palette = XiaoAiOverlayTheme.resolvePalette(this)
+        val dynamic = PersonaPromptManager(this).loadDynamicPrompts()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(22), dp(20), dp(22), dp(18))
+            background = XiaoAiOverlayTheme.glassPanelDrawable(
+                this@FloatingAssistantService, palette, 26, XiaoAiOverlayTheme.ROSE_RIM
+            )
+            alpha = 0f
+            scaleX = 0.90f
+            scaleY = 0.90f
+        }
+        val avatarHalo = XiaoAiOverlayTheme.createAvatarHaloView(this, 44, XiaoAiOverlayTheme.ROSE_RIM)
+        val stateBadge = XiaoAiOverlayTheme.createStyleBadge(this, "吃醋中", palette.roseSoft, palette.rose)
+        val titleView = TextView(this).apply {
+            text = dynamic.jealousyTitle
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.rose)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(6))
+        }
+        val bodyView = TextView(this).apply {
+            val cleanReason = reason.ifBlank { "总是在看别人的美图、还使唤我下载别人的图" }
+            text = dynamic.formatJealousyBody(cleanReason)
+            textSize = 13.5f
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setTextColor(palette.textPrimary)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(10))
+        }
+        val feedbackView = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            setTextColor(palette.rose)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(8))
+        }
+        val inputCapsule = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(6), dp(4))
+            background = GradientDrawable().apply {
+                setColor(palette.inputBg)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1).coerceAtLeast(1), withAlpha(palette.rose, 0x66))
+            }
+        }
+        val coaxInput = EditText(this).apply {
+            hint = "输入或语音说安慰的话…"
+            setTextColor(palette.textPrimary)
+            setHintTextColor(palette.textMuted)
+            textSize = 13f
+            minLines = 1
+            maxLines = 2
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            background = ColorDrawable(Color.TRANSPARENT)
+            setPadding(dp(4), dp(6), dp(6), dp(6))
+        }
+        val micBtn = XiaoAiOverlayTheme.createCircleIconButton(
+            context = this,
+            icon = XiaoAiIconKind.MIC,
+            fill = palette.roseSoft,
+            iconTint = palette.rose,
+            ripple = palette.ripple,
+            stroke = palette.borderSubtle,
+            contentDesc = "语音哄好 TA",
+            iconPadDp = 8
+        ) {}
+        bindPopupVoiceButton(micBtn, coaxInput, feedbackView, palette, palette.roseSoft, palette.rose)
+        inputCapsule.addView(coaxInput, LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f))
+        inputCapsule.addView(micBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
+
+        val coaxButton = Button(this).apply {
+            text = "发送安慰话哄好 TA"
+            isAllCaps = false
+            textSize = 13.5f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            background = XiaoAiOverlayTheme.rosePillDrawable(this@FloatingAssistantService, 999, palette.ripple)
+            minHeight = 0
+            minimumHeight = 0
+        }
+        fun submitCoax() {
+            val text = coaxInput.text?.toString()?.trim().orEmpty()
+            if (text.isBlank()) {
+                feedbackView.setTextColor(palette.rose)
+                feedbackView.text = "一句话都不写就想敷衍过去吗？快写安慰的话！"
+                feedbackView.visibility = View.VISIBLE
+                return
+            }
+            val res = JealousyManager(this).tryCoax(text)
+            if (res.forgiven) {
+                appendHistory(true, text)
+                appendHistory(false, res.replyMessage)
+                updateChatMessagesUi()
+                val appCtx = applicationContext
+                scope.launch {
+                    DaemonClient.appendToActiveSession(appCtx, "user", text, "jealousy")
+                    DaemonClient.appendToActiveSession(appCtx, "assistant", res.replyMessage, "jealousy")
+                }
+                stateBadge.text = "已消气"
+                titleView.text = "勉强原谅你啦~"
+                bodyView.text = res.replyMessage
+                feedbackView.visibility = View.GONE
+                inputCapsule.visibility = View.GONE
+                coaxButton.visibility = View.GONE
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                imm?.hideSoftInputFromWindow(coaxInput.windowToken, 0)
+                prankDismissRunnable?.let(mainHandler::removeCallbacks)
+                val dismiss = Runnable { dismissPrankOverlay() }
+                prankDismissRunnable = dismiss
+                mainHandler.postDelayed(dismiss, 1300L)
+            } else {
+                feedbackView.setTextColor(palette.accent)
+                feedbackView.text = "正在把你的话发给 TA 听…"
+                feedbackView.visibility = View.VISIBLE
+                InteractiveOverlayController.onUserSubmittedFromUi(this, text, fromChoice = false)
+            }
+        }
+        coaxInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) { submitCoax(); true } else false
+        }
+        coaxButton.setOnClickListener { submitCoax() }
+
+        card.addView(avatarHalo)
+        card.addView(stateBadge, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+        card.addView(titleView)
+        card.addView(bodyView)
+        card.addView(feedbackView)
+        card.addView(inputCapsule, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(10)
+        })
+        card.addView(coaxButton, LinearLayout.LayoutParams(-1, dp(42)))
+
+        val lp = WindowManager.LayoutParams(
+            minOf(dp(348), (resources.displayMetrics.widthPixels - dp(28)).coerceAtLeast(dp(248))),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+        runCatching {
+            windowManager.addView(card, lp)
+            prankOverlayView = card
+            card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).start()
+            val hardTimeout = Runnable { dismissPrankOverlay() }
+            prankDismissRunnable = hardTimeout
+            mainHandler.postDelayed(hardTimeout, OVERLAY_HARD_TIMEOUT_MS)
+        }.onFailure {
+            FloatingAssistantController.reportLaunchFailure("无法展示吃醋浮层：${it.message}")
+        }
+    }
+
+    private data class InjectedStyleSpec(
+        val rimColors: IntArray,
+        val accentFg: Int,
+        val badgeSoft: Int,
+        val badgeLabel: String,
+        val useRoseAction: Boolean = false
+    )
+
+    /**
+     * 渲染 AI 通用自主插入的交互界面（主 App 同款珍珠玻璃 / MistNight 卡片，支持选项、文字及语音回答）。
+     */
+    private fun showInjectedUiWindow() {
+        val spec = InteractiveOverlayController.currentSpec ?: run {
+            dismissPrankOverlay()
+            return
+        }
+        dismissPrankOverlay()
+        val palette = XiaoAiOverlayTheme.resolvePalette(this)
+        val styleSpec = when (spec.style.lowercase()) {
+            "jealous" -> InjectedStyleSpec(XiaoAiOverlayTheme.ROSE_RIM, palette.rose, palette.roseSoft, "小情绪", useRoseAction = true)
+            "sweet" -> InjectedStyleSpec(XiaoAiOverlayTheme.ROSE_RIM, palette.rose, palette.roseSoft, "贴贴互动", useRoseAction = true)
+            "ghost" -> InjectedStyleSpec(XiaoAiOverlayTheme.GHOST_RIM, palette.red, palette.redSoft, "奇袭提醒", useRoseAction = true)
+            "glitch" -> InjectedStyleSpec(XiaoAiOverlayTheme.GLITCH_RIM, palette.accent, palette.accentSoft, "系统接入")
+            "question" -> InjectedStyleSpec(XiaoAiOverlayTheme.QUESTION_RIM, palette.accent, palette.accentSoft, "互动确认")
+            else -> InjectedStyleSpec(XiaoAiOverlayTheme.IRIDESCENT_RIM, palette.accent, palette.accentSoft, "Jarvis 互动")
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = XiaoAiOverlayTheme.glassPanelDrawable(
+                this@FloatingAssistantService, palette, 24, styleSpec.rimColors
+            )
+            alpha = 0f
+            scaleX = 0.90f
+            scaleY = 0.90f
+        }
+        val headerRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val avatarHalo = XiaoAiOverlayTheme.createAvatarHaloView(this, 36, styleSpec.rimColors)
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), 0, dp(6), 0)
+        }
+        val titleView = TextView(this).apply {
+            text = spec.title
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.textPrimary)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val badgeView = XiaoAiOverlayTheme.createStyleBadge(this, styleSpec.badgeLabel, styleSpec.badgeSoft, styleSpec.accentFg)
+        titleCol.addView(badgeView, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(3)
+        })
+        titleCol.addView(titleView)
+
+        headerRow.addView(avatarHalo, LinearLayout.LayoutParams(dp(36), dp(36)))
+        headerRow.addView(titleCol, LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f))
+        if (!spec.blocking) {
+            val closeBtn = XiaoAiOverlayTheme.createCircleIconButton(
+                context = this,
+                icon = XiaoAiIconKind.CLOSE,
+                fill = palette.softBg,
+                iconTint = palette.textMuted,
+                ripple = palette.ripple,
+                stroke = palette.borderSubtle,
+                contentDesc = "关闭弹窗"
+            ) { InteractiveOverlayController.closeUi(this@FloatingAssistantService) }
+            headerRow.addView(closeBtn, LinearLayout.LayoutParams(dp(30), dp(30)))
+        }
+        card.addView(headerRow, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT))
+
+        if (spec.message.isNotBlank()) {
+            val bodyView = TextView(this).apply {
+                text = spec.message
+                textSize = 13.5f
+                setLineSpacing(dp(3).toFloat(), 1f)
+                setTextColor(palette.textPrimary)
+                setPadding(0, dp(10), 0, dp(10))
+            }
+            card.addView(bodyView, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT))
+        }
+
+        val feedbackView = TextView(this).apply {
+            text = spec.feedbackText
+            textSize = 12f
+            setTextColor(if (spec.waitingForAiJudge) palette.accent else palette.rose)
+            visibility = if (spec.feedbackText.isNotBlank()) View.VISIBLE else View.GONE
+            setPadding(0, 0, 0, dp(8))
+        }
+        card.addView(feedbackView, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT))
+
+        if (spec.choices.isNotEmpty()) {
+            val choicesWrap = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, 0, 0, dp(8))
+            }
+            spec.choices.forEach { choiceText ->
+                val choiceBtn = Button(this).apply {
+                    text = choiceText
+                    isAllCaps = false
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(palette.textPrimary)
+                    background = XiaoAiOverlayTheme.softPillDrawable(
+                        this@FloatingAssistantService,
+                        fill = palette.softBg,
+                        stroke = palette.border,
+                        radiusDp = 14,
+                        rippleColor = palette.ripple
+                    )
+                    minHeight = 0
+                    minimumHeight = 0
+                    isEnabled = !spec.waitingForAiJudge
+                    setOnClickListener {
+                        HapticScheduler.fallbackPerformHaptic(this, "click")
+                        InteractiveOverlayController.onUserSubmittedFromUi(
+                            this@FloatingAssistantService,
+                            choiceText,
+                            fromChoice = true
+                        )
+                        if (expanded) syncHistoryFromDaemonIfReady()
+                    }
+                }
+                choicesWrap.addView(
+                    choiceBtn,
+                    LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(6) }
+                )
+            }
+            card.addView(choicesWrap, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT))
+        }
+
+        if (spec.allowInput) {
+            val inputCapsule = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(4), dp(6), dp(4))
+                background = GradientDrawable().apply {
+                    setColor(palette.inputBg)
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(1).coerceAtLeast(1), palette.border)
+                }
+            }
+            val replyInput = EditText(this).apply {
+                hint = spec.inputHint
+                setTextColor(palette.textPrimary)
+                setHintTextColor(palette.textMuted)
+                textSize = 13f
+                minLines = 1
+                maxLines = 3
+                isEnabled = !spec.waitingForAiJudge
+                imeOptions = EditorInfo.IME_ACTION_SEND
+                background = ColorDrawable(Color.TRANSPARENT)
+                setPadding(dp(4), dp(6), dp(6), dp(6))
+            }
+            val micBtn = XiaoAiOverlayTheme.createCircleIconButton(
+                context = this,
+                icon = XiaoAiIconKind.MIC,
+                fill = palette.softBg,
+                iconTint = palette.textPrimary,
+                ripple = palette.ripple,
+                stroke = palette.borderSubtle,
+                contentDesc = "语音输入回复",
+                iconPadDp = 8
+            ) {}
+            micBtn.isEnabled = !spec.waitingForAiJudge
+            bindPopupVoiceButton(micBtn, replyInput, feedbackView, palette, palette.softBg, palette.textPrimary)
+            inputCapsule.addView(replyInput, LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f))
+            inputCapsule.addView(micBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
+
+            val submitBtn = Button(this).apply {
+                text = if (spec.waitingForAiJudge) "等待回应中…" else spec.submitLabel
+                isAllCaps = false
+                textSize = 13.5f
+                isEnabled = !spec.waitingForAiJudge
+                setTextColor(Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
+                background = if (styleSpec.useRoseAction) {
+                    XiaoAiOverlayTheme.rosePillDrawable(this@FloatingAssistantService, 999, palette.ripple)
+                } else {
+                    XiaoAiOverlayTheme.primaryPillDrawable(this@FloatingAssistantService, 999, palette.ripple)
+                }
+                minHeight = 0
+                minimumHeight = 0
+            }
+            fun submitText() {
+                val text = replyInput.text?.toString()?.trim().orEmpty()
+                if (text.isBlank()) {
+                    feedbackView.setTextColor(palette.rose)
+                    feedbackView.text = "请先输入或说出内容再发送~"
+                    feedbackView.visibility = View.VISIBLE
+                    return
+                }
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                imm?.hideSoftInputFromWindow(replyInput.windowToken, 0)
+                InteractiveOverlayController.onUserSubmittedFromUi(
+                    this@FloatingAssistantService,
+                    text,
+                    fromChoice = false
+                )
+                if (expanded) syncHistoryFromDaemonIfReady()
+            }
+            replyInput.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) { submitText(); true } else false
+            }
+            submitBtn.setOnClickListener {
+                HapticScheduler.fallbackPerformHaptic(it, "click")
+                submitText()
+            }
+
+            card.addView(inputCapsule, LinearLayout.LayoutParams(-1, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            })
+            card.addView(submitBtn, LinearLayout.LayoutParams(-1, dp(42)))
+        }
+
+        val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            if (spec.allowInput) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        val lp = WindowManager.LayoutParams(
+            minOf(dp(348), (resources.displayMetrics.widthPixels - dp(28)).coerceAtLeast(dp(248))),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            flags,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+        runCatching {
+            windowManager.addView(card, lp)
+            prankOverlayView = card
+            card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start()
+            val hardTimeout = Runnable { dismissPrankOverlay() }
+            prankDismissRunnable = hardTimeout
+            mainHandler.postDelayed(hardTimeout, OVERLAY_HARD_TIMEOUT_MS)
+        }.onFailure {
+            FloatingAssistantController.reportLaunchFailure("无法展示插入界面：${it.message}")
+        }
+    }
+
+    private fun closeInjectedUiWindow(title: String, farewell: String) {
+        if (farewell.isBlank()) {
+            dismissPrankOverlay()
+            return
+        }
+        if (expanded) syncHistoryFromDaemonIfReady()
+        showPrankOverlay("sweet", title.ifBlank { "回应" }, farewell, 1400L)
     }
 
     private fun buildNotification(): Notification {
@@ -1133,15 +3207,28 @@ class FloatingAssistantService : Service() {
     }
 
     companion object {
+        @Volatile var isWindowAttached: Boolean = false
+        @Volatile var isExpandedSheetVisible: Boolean = false
         const val ACTION_SHOW = "com.jarvis.app.action.SHOW_FLOATING"
         const val ACTION_HIDE = "com.jarvis.app.action.HIDE_FLOATING"
         const val ACTION_OPEN_CHAT = "com.jarvis.app.action.OPEN_FLOATING_CHAT"
+        const val ACTION_COLLAPSE = "com.jarvis.app.action.COLLAPSE_FLOATING"
         const val ACTION_VOICE = "com.jarvis.app.action.FLOATING_VOICE"
         const val ACTION_MAIN_CHAT = "com.jarvis.app.action.FLOATING_MAIN_CHAT"
         const val ACTION_QUICK_TASK = "com.jarvis.app.action.FLOATING_QUICK_TASK"
         const val ACTION_VOICE_RESULT = "com.jarvis.app.action.FLOATING_VOICE_RESULT"
         const val ACTION_REFRESH = "com.jarvis.app.action.FLOATING_REFRESH"
+        const val ACTION_BUBBLE_MESSAGE = "com.jarvis.app.action.FLOATING_BUBBLE_MESSAGE"
+        const val ACTION_PRANK_OVERLAY = "com.jarvis.app.action.FLOATING_PRANK_OVERLAY"
+        const val ACTION_JEALOUSY_LOCK = "com.jarvis.app.action.FLOATING_JEALOUSY_LOCK"
+        const val ACTION_INJECTED_UI = "com.jarvis.app.action.FLOATING_INJECTED_UI"
+        const val ACTION_CLOSE_INJECTED_UI = "com.jarvis.app.action.FLOATING_CLOSE_INJECTED_UI"
+        const val ACTION_DISMISS_PRANK = "com.jarvis.app.action.FLOATING_DISMISS_PRANK"
         const val EXTRA_QUICK_TASK = "com.jarvis.app.extra.FLOATING_QUICK_TASK"
+        const val EXTRA_OVERLAY_TITLE = "com.jarvis.app.extra.FLOATING_OVERLAY_TITLE"
+        const val EXTRA_OVERLAY_MESSAGE = "com.jarvis.app.extra.FLOATING_OVERLAY_MESSAGE"
+        const val EXTRA_OVERLAY_STYLE = "com.jarvis.app.extra.FLOATING_OVERLAY_STYLE"
+        const val EXTRA_OVERLAY_DURATION = "com.jarvis.app.extra.FLOATING_OVERLAY_DURATION"
         private const val EXTRA_TASK_ID = "com.jarvis.app.extra.FLOATING_TASK_ID"
         private const val CHANNEL = "jarvis_floating"
         private const val NOTIFICATION_ID = 18792
@@ -1154,13 +3241,16 @@ class FloatingAssistantService : Service() {
         /** 气泡停靠位置单独存，避免被设置页保存外观时覆盖。 */
         private const val POSITION_PREFS = "jarvis_floating_position"
         private const val KEY_BUBBLE_MOVED = "bubbleMoved"
+        private const val KEY_BUBBLE_LEFT = "bubbleDockLeft"
         private const val KEY_BUBBLE_Y = "bubbleY"
         private const val DEFAULT_DOCK_RATIO = 0.62f
+        private const val OVERLAY_HARD_TIMEOUT_MS = 180_000L
         /** 快照没有 error 位（FloatingAssistantController 不在本阶段改动范围内），只能按文案判定失败。 */
         private val ERROR_HINTS = listOf("失败", "错误", "无法", "未开启", "未找到", "超时", "拒绝", "异常", "请先", "error", "failed")
 
         fun show(context: Context) = start(context, ACTION_SHOW)
         fun refresh(context: Context) = start(context, ACTION_REFRESH)
+        fun collapseIfExpanded(context: Context) = start(context, ACTION_COLLAPSE)
         fun stageVoiceResult(context: Context, transcript: String) {
             val intent = Intent(context, FloatingAssistantService::class.java)
                 .setAction(ACTION_VOICE_RESULT)
@@ -1179,6 +3269,46 @@ class FloatingAssistantService : Service() {
         fun hide(context: Context) {
             context.stopService(Intent(context, FloatingAssistantService::class.java))
         }
+
+        fun bubbleMessage(context: Context, title: String, message: String) {
+            val intent = Intent(context, FloatingAssistantService::class.java)
+                .setAction(ACTION_BUBBLE_MESSAGE)
+                .putExtra(EXTRA_OVERLAY_TITLE, title)
+                .putExtra(EXTRA_OVERLAY_MESSAGE, message)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { FloatingAssistantController.reportLaunchFailure("无法弹出悬浮消息：${it.message}") }
+        }
+
+        fun prankOverlay(context: Context, style: String, title: String, message: String, durationMs: Long = 2600L) {
+            val intent = Intent(context, FloatingAssistantService::class.java)
+                .setAction(ACTION_PRANK_OVERLAY)
+                .putExtra(EXTRA_OVERLAY_STYLE, style)
+                .putExtra(EXTRA_OVERLAY_TITLE, title)
+                .putExtra(EXTRA_OVERLAY_MESSAGE, message)
+                .putExtra(EXTRA_OVERLAY_DURATION, durationMs)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { FloatingAssistantController.reportLaunchFailure("无法弹出整蛊浮层：${it.message}") }
+        }
+
+        fun jealousyLockOverlay(context: Context, reason: String) {
+            val intent = Intent(context, FloatingAssistantService::class.java)
+                .setAction(ACTION_JEALOUSY_LOCK)
+                .putExtra(EXTRA_OVERLAY_MESSAGE, reason)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { FloatingAssistantController.reportLaunchFailure("无法弹出吃醋锁屏框：${it.message}") }
+        }
+
+        fun showInjectedUi(context: Context) = start(context, ACTION_INJECTED_UI)
+
+        fun closeInjectedUi(context: Context, title: String, farewell: String) {
+            val intent = Intent(context, FloatingAssistantService::class.java)
+                .setAction(ACTION_CLOSE_INJECTED_UI)
+                .putExtra(EXTRA_OVERLAY_TITLE, title)
+                .putExtra(EXTRA_OVERLAY_MESSAGE, farewell)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+
+        fun dismissPrank(context: Context) = start(context, ACTION_DISMISS_PRANK)
 
         private fun start(context: Context, action: String) {
             val intent = Intent(context, FloatingAssistantService::class.java).setAction(action)

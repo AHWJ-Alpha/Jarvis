@@ -9,6 +9,17 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+export function mergeNodeOptions(existingOptions, compatPath) {
+  const existingTokens = String(existingOptions || "")
+    .trim()
+    .split(/\s+/)
+    .filter((tok) => tok && !tok.startsWith("--import="));
+  if (compatPath) {
+    existingTokens.push(`--import=${compatPath}`);
+  }
+  return existingTokens.join(" ");
+}
+
 if (process.platform === "android") {
   // OpenClaw 2026.9.7's Linux process identity helper also works on Android:
   // app processes can read their own /proc/<pid>/stat. Enable that branch so
@@ -88,17 +99,21 @@ if (process.platform === "android") {
   const linker = "/system/bin/linker64";
   process.execPath = node;
   process.argv[0] = node;
-  const nodeOptions = (options = {}) => ({
-    ...options,
-    env: {
-      ...(options.env || process.env),
-      LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH,
-      OPENSSL_CONF: process.env.OPENSSL_CONF,
-      SSL_CERT_FILE: process.env.SSL_CERT_FILE,
-      JARVIS_NODE_PATH: node,
-      NODE_OPTIONS: `--import=${process.env.JARVIS_ANDROID_COMPAT || new URL(import.meta.url).pathname}`
-    }
-  });
+  const compatImportPath = process.env.JARVIS_ANDROID_COMPAT || new URL(import.meta.url).pathname;
+  const nodeOptions = (options = {}) => {
+    const baseEnv = options.env || process.env;
+    return {
+      ...options,
+      env: {
+        ...baseEnv,
+        LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH,
+        OPENSSL_CONF: process.env.OPENSSL_CONF,
+        SSL_CERT_FILE: process.env.SSL_CERT_FILE,
+        JARVIS_NODE_PATH: node,
+        NODE_OPTIONS: mergeNodeOptions(baseEnv.NODE_OPTIONS || process.env.NODE_OPTIONS, compatImportPath)
+      }
+    };
+  };
   const fork = cp.fork;
   cp.fork = (modulePath, args, options) => {
     if (!Array.isArray(args)) { options = args; args = []; }

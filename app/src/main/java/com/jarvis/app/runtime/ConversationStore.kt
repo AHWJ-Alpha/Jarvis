@@ -3,6 +3,9 @@ package com.jarvis.app.runtime
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -49,7 +52,11 @@ data class ChatSession(
      * 追加在参数末尾且带默认值，既有位置参数调用不受影响；
      * 旧 conversations.json 没有该键时由 fromJson 视为未归档，自动兼容。
      */
-    val archivedAt: Long? = null
+    val archivedAt: Long? = null,
+    /** 本对话记忆继承模式："all"(继承全部) / "selected"(仅继承勾选记忆) / "none"(不继承记忆)。 */
+    val memoryMode: String = "all",
+    /** 当 memoryMode == "selected" 时，本对话指定继承的记忆卡片 ID 列表。 */
+    val selectedMemoryIds: List<String> = emptyList()
 ) {
     /** 是否已归档（隐藏但完整保留，不删消息）。 */
     val isArchived: Boolean get() = (archivedAt ?: 0L) > 0L
@@ -61,14 +68,23 @@ data class ChatSession(
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
         put("archivedAt", archivedAt?.takeIf { it > 0L } ?: JSONObject.NULL)
+        put("memoryMode", normalizeMemoryMode(memoryMode))
+        put("selectedMemoryIds", JSONArray(selectedMemoryIds))
         put("messages", JSONArray().also { array -> messages.forEach { array.put(it.toJson()) } })
     }
 
     companion object {
+        fun normalizeMemoryMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+            "selected", "none" -> raw.trim().lowercase()
+            else -> "all"
+        }
+
         fun fromJson(json: JSONObject): ChatSession? {
             val id = json.optString("id").ifBlank { return null }
             val items = json.optJSONArray("messages") ?: JSONArray()
             val messages = (0 until items.length()).mapNotNull { items.optJSONObject(it)?.let(ChatMessage::fromJson) }
+            val memArr = json.optJSONArray("selectedMemoryIds") ?: JSONArray()
+            val memIds = (0 until memArr.length()).mapNotNull { memArr.optString(it)?.trim()?.takeIf { s -> s.isNotEmpty() } }
             return ChatSession(
                 id = id,
                 title = json.optString("title").ifBlank { "新对话" },
@@ -76,7 +92,9 @@ data class ChatSession(
                 messages = messages,
                 createdAt = json.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = json.optLong("updatedAt", System.currentTimeMillis()),
-                archivedAt = json.optLong("archivedAt", 0L).takeIf { it > 0L }
+                archivedAt = json.optLong("archivedAt", 0L).takeIf { it > 0L },
+                memoryMode = normalizeMemoryMode(json.optString("memoryMode", "all")),
+                selectedMemoryIds = memIds
             )
         }
     }
@@ -137,29 +155,67 @@ internal fun migrateArchivedConversations(
 }
 
 /** Persists conversation history independently from transient Compose navigation state. */
-class ConversationStore(context: Context) {
-    private val appContext = context.applicationContext
-    private val file = File(appContext.filesDir, "jarvis/conversations.json")
-    private val prefs = appContext.getSharedPreferences("jarvis_conversations", Context.MODE_PRIVATE)
+class ConversationStore(
+    private val rootDir: File,
+    private val prefs: SharedPreferences? = null
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.filesDir,
+        context.applicationContext.getSharedPreferences("jarvis_conversations", Context.MODE_PRIVATE)
+    )
+
+    private val file = File(rootDir, "jarvis/conversations.json")
 
     fun loadOrCreate(): List<ChatSession> = synchronized(lock) {
         val loaded = readSessions()
+        val needsInit = !file.isFile || loaded.isEmpty()
         val sessions = loaded.ifEmpty { listOf(ChatSession()) }
             .sortedByDescending { it.updatedAt }
             .take(MAX_SESSIONS)
-        write(sessions)
+        if (needsInit) {
+            write(sessions)
+        }
         sessions
     }
 
     fun activeSessionId(sessions: List<ChatSession>): String {
-        val selected = prefs.getString(KEY_ACTIVE_SESSION, null)
+        val selected = prefs?.getString(KEY_ACTIVE_SESSION, null)
         return sessions.firstOrNull { it.id == selected }?.id ?: sessions.first().id
     }
 
     fun save(sessions: List<ChatSession>, activeId: String) = synchronized(lock) {
         val normalized = sessions.distinctBy { it.id }.sortedByDescending { it.updatedAt }.take(MAX_SESSIONS)
-        write(normalized)
-        prefs.edit().putString(KEY_ACTIVE_SESSION, activeId).commit()
+        // 保留落盘中的 memoryMode / selectedMemoryIds，避免调用方旧快照覆盖用户刚改好的记忆继承策略
+        val existingById = readSessions().associateBy { it.id }
+        val merged = normalized.map { s ->
+            val prev = existingById[s.id]
+            if (prev != null && s.memoryMode == "all" && s.selectedMemoryIds.isEmpty() &&
+                (prev.memoryMode != "all" || prev.selectedMemoryIds.isNotEmpty())
+            ) {
+                s.copy(memoryMode = prev.memoryMode, selectedMemoryIds = prev.selectedMemoryIds)
+            } else s
+        }
+        write(merged)
+        prefs?.edit()?.putString(KEY_ACTIVE_SESSION, activeId)?.apply()
+        notifyChanged()
+    }
+
+    /** 更新指定会话的长期记忆继承策略（all=继承全部 / selected=仅指定记忆 / none=不继承），立即持久化生效。 */
+    fun updateMemoryPolicy(sessionId: String, memoryMode: String, selectedMemoryIds: List<String>) = synchronized(lock) {
+        val sessions = readSessions()
+        if (sessions.isEmpty()) return@synchronized
+        val normMode = ChatSession.normalizeMemoryMode(memoryMode)
+        val normIds = selectedMemoryIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val updated = sessions.map { s ->
+            if (s.id == sessionId) s.copy(memoryMode = normMode, selectedMemoryIds = normIds) else s
+        }
+        write(updated)
+        notifyChanged()
+    }
+
+    fun getMemoryPolicy(sessionId: String): Pair<String, List<String>> = synchronized(lock) {
+        val session = readSessions().firstOrNull { it.id == sessionId }
+        (session?.memoryMode ?: "all") to (session?.selectedMemoryIds ?: emptyList())
     }
 
     /**
@@ -178,7 +234,10 @@ class ConversationStore(context: Context) {
                     else -> session.copy(archivedAt = null)
                 }
             }
-            if (updated != sessions) write(updated)
+            if (updated != sessions) {
+                write(updated)
+                notifyChanged()
+            }
             updated
         }
 
@@ -202,7 +261,7 @@ class ConversationStore(context: Context) {
             }.getOrDefault(emptySet())
 
             override fun clear() {
-                runCatching { legacyPrefs.edit().remove(KEY_LEGACY_ARCHIVED).commit() }
+                runCatching { legacyPrefs.edit().remove(KEY_LEGACY_ARCHIVED).apply() }
                     .onFailure { Log.w(TAG, "清空旧归档偏好失败，下次启动重试", it) }
             }
         }
@@ -242,6 +301,12 @@ class ConversationStore(context: Context) {
         private const val MAX_SESSIONS = 100
         private const val TAG = "JarvisConversations"
         private val lock = Any()
+        private val _changeVersion = MutableStateFlow(0L)
+        val changeVersion: StateFlow<Long> = _changeVersion.asStateFlow()
+
+        fun notifyChanged() {
+            _changeVersion.value = _changeVersion.value + 1L
+        }
 
         /** 归档过滤查询：includeArchived=false 时隐藏归档对话（列表默认行为）。 */
         fun visibleSessions(sessions: List<ChatSession>, includeArchived: Boolean = false): List<ChatSession> =

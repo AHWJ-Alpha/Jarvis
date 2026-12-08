@@ -51,4 +51,30 @@ class AutomationManagerTest {
             AutomationKind.PIXIV_NEW_WORK, AutomationManager.PIXIV_PACKAGE, "38200001 发布了新作品", ""
         ))
     }
+
+    @Test fun parsesPlayfulProactiveAndCustomNotificationRequests() {
+        val playful = AutomationManager.parse("开启顽皮模式，偶尔放恐怖视频吓我一下")
+        assertNotNull(playful)
+        assertEquals(AutomationKind.PROACTIVE_PLAYFUL, playful?.kind)
+
+        val custom = AutomationManager.parse("当收到微信消息时就立刻帮我自动回复")
+        assertNotNull(custom)
+        assertEquals(AutomationKind.CUSTOM_NOTIFICATION, custom?.kind)
+        assertEquals("com.tencent.mm", custom?.artist)
+    }
+
+    @Test fun customNotificationMatcherSupportsPackageAndKeywordFilters() {
+        assertTrue(AutomationManager.matchesNotification(
+            AutomationKind.CUSTOM_NOTIFICATION, "com.tencent.mm", "主人好呀", "com.tencent.mm"
+        ))
+        assertFalse(AutomationManager.matchesNotification(
+            AutomationKind.CUSTOM_NOTIFICATION, "com.tencent.mobileqq", "主人好呀", "com.tencent.mm"
+        ))
+        assertTrue(AutomationManager.matchesNotification(
+            AutomationKind.CUSTOM_NOTIFICATION, "com.tencent.mobileqq", "紧急任务提醒", "紧急任务"
+        ))
+        assertFalse(AutomationManager.matchesNotification(
+            AutomationKind.CUSTOM_NOTIFICATION, "com.jarvis.app", "Jarvis 本地能力桥接", ""
+        ))
+    }
 }

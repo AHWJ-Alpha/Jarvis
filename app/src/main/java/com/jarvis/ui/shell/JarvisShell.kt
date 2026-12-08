@@ -6,6 +6,8 @@ import android.content.ContextWrapper
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -172,7 +174,43 @@ internal fun JarvisShell(
     // 而 ColorScheme 没有值相等语义，于是外壳每重组一次都会把所有读 MaterialTheme 的地方
     // （每个 Text/Icon/卡片的取色）判成「值变了」而整棵树失效——这才是切换与滚动时掉帧的放大器。
     val palette = module.palette
-    val colorScheme = remember(palette) { palette.colorScheme() }
+    val targetScheme = remember(palette) { palette.colorScheme() }
+    val themeAnimSpec = remember { tween<Color>(durationMillis = 380, easing = FastOutSlowInEasing) }
+    val animBackground by animateColorAsState(targetScheme.background, themeAnimSpec, label = "theme-bg")
+    val animOnBackground by animateColorAsState(targetScheme.onBackground, themeAnimSpec, label = "theme-on-bg")
+    val animSurface by animateColorAsState(targetScheme.surface, themeAnimSpec, label = "theme-surface")
+    val animOnSurface by animateColorAsState(targetScheme.onSurface, themeAnimSpec, label = "theme-on-surface")
+    val animOnSurfaceVariant by animateColorAsState(targetScheme.onSurfaceVariant, themeAnimSpec, label = "theme-on-sv")
+    val animSurfaceLow by animateColorAsState(targetScheme.surfaceContainerLow, themeAnimSpec, label = "theme-scl")
+    val animSurfaceContainer by animateColorAsState(targetScheme.surfaceContainer, themeAnimSpec, label = "theme-sc")
+    val animSurfaceHigh by animateColorAsState(targetScheme.surfaceContainerHigh, themeAnimSpec, label = "theme-sch")
+    val animPrimary by animateColorAsState(targetScheme.primary, themeAnimSpec, label = "theme-primary")
+    val animOnPrimary by animateColorAsState(targetScheme.onPrimary, themeAnimSpec, label = "theme-on-primary")
+    val animPrimaryContainer by animateColorAsState(targetScheme.primaryContainer, themeAnimSpec, label = "theme-pc")
+    val animOnPrimaryContainer by animateColorAsState(targetScheme.onPrimaryContainer, themeAnimSpec, label = "theme-on-pc")
+    val animSecondary by animateColorAsState(targetScheme.secondary, themeAnimSpec, label = "theme-sec")
+    val animTertiary by animateColorAsState(targetScheme.tertiary, themeAnimSpec, label = "theme-ter")
+    val animOutline by animateColorAsState(targetScheme.outline, themeAnimSpec, label = "theme-out")
+    val animOutlineVariant by animateColorAsState(targetScheme.outlineVariant, themeAnimSpec, label = "theme-outv")
+    val animDivider by animateColorAsState(palette.divider, themeAnimSpec, label = "theme-div")
+    val colorScheme = targetScheme.copy(
+        primary = animPrimary,
+        onPrimary = animOnPrimary,
+        primaryContainer = animPrimaryContainer,
+        onPrimaryContainer = animOnPrimaryContainer,
+        secondary = animSecondary,
+        tertiary = animTertiary,
+        background = animBackground,
+        onBackground = animOnBackground,
+        surface = animSurface,
+        onSurface = animOnSurface,
+        onSurfaceVariant = animOnSurfaceVariant,
+        surfaceContainerLow = animSurfaceLow,
+        surfaceContainer = animSurfaceContainer,
+        surfaceContainerHigh = animSurfaceHigh,
+        outline = animOutline,
+        outlineVariant = animOutlineVariant
+    )
     val materialShapes = remember { JarvisShapes.materialShapes() }
     MaterialTheme(
         colorScheme = colorScheme,
@@ -180,7 +218,7 @@ internal fun JarvisShell(
         shapes = materialShapes
     ) {
         CompositionLocalProvider(
-            LocalJarvisDividerColor provides palette.divider,
+            LocalJarvisDividerColor provides animDivider,
             // 主题内部的「此刻用哪套色板」只认这里，不再从 colorScheme 反查（见 LocalJarvisMode）。
             LocalJarvisMode provides module.mode
         ) {
@@ -427,7 +465,15 @@ private fun ShellDrawerPanel(
     pageBackground: Color,
     panelColor: Color = Color.Transparent
 ) {
-    Box(Modifier.widthIn(max = 320.dp).fillMaxHeight().background(panelColor)) {
+    val panelShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp)
+    Box(
+        Modifier
+            .widthIn(max = 300.dp)
+            .fillMaxHeight()
+            .clip(panelShape)
+            .background(panelColor)
+            .windowInsetsPadding(WindowInsets.systemBars)
+    ) {
         drawerContent()
         Box(Modifier.align(Alignment.TopCenter)) { ShellTopFade(pageBackground) }
         Box(Modifier.align(Alignment.BottomCenter)) { ShellBottomFade(pageBackground) }
@@ -500,7 +546,36 @@ private fun ShellSwipeDrawer(
     val openThreshold = with(density) { 32.dp.toPx() }
     val closeThreshold = with(density) { 48.dp.toPx() }
     var edgeDrag by remember { mutableFloatStateOf(0f) }
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .then(
+                if (open) {
+                    Modifier.pointerInput(closeThreshold) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                            )
+                            var dx = 0f
+                            var dy = 0f
+                            var fired = false
+                            while (true) {
+                                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                dx += change.positionChange().x
+                                dy += change.positionChange().y
+                                if (!fired && dx < -closeThreshold && abs(dx) > abs(dy) * 1.5f) {
+                                    fired = true
+                                    onOpenChange(false)
+                                }
+                            }
+                        }
+                    }
+                } else Modifier
+            )
+    ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
         // 关掉 M3 的整屏拖拽：它让内容区任意位置都能拉动抽屉，垂直滚动也会被误判成
@@ -512,36 +587,28 @@ private fun ShellSwipeDrawer(
             ShellDrawerPanel(drawerContent, pageBackground, MaterialTheme.colorScheme.surface)
         },
         content = {
-            Box(Modifier.fillMaxSize()) {
-                content()
-                // 左缘热区：只观察、不消费事件——页面照常滚动，抽屉只在「明显向右拖」时唤出。
-                // 且只在主对话界面挂载：任务/工作区/设置页右滑不该弹出导航。
-                if (!open && openGestureEnabled) {
-                    Box(
-                        Modifier
-                            // 铺满内容区而不是只留左缘窄带：窄带要求起手必须贴着屏幕边，
-                            // 从页面中间划就够不着（用户实测「右滑没反应」就是这么来的）。
-                            // 底部让开 dock 那一条：否则在底栏上右滑会被这里抢走，
-                            // 既打不开抽屉（方向对不上）也切不了页。
-                            .fillMaxSize()
-                            .padding(bottom = 96.dp)
-                            .pointerInput(edgeZone, openThreshold) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (!open && openGestureEnabled) {
+                            Modifier.pointerInput(edgeZone, openThreshold) {
                                 awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                    // 避开顶部标题栏(110dp)与底部输入/底栏(150dp)，避免误触顶栏和底栏手势
+                                    val topGuard = 110.dp.toPx()
+                                    val bottomGuard = size.height - 150.dp.toPx()
+                                    if (down.position.y < topGuard || down.position.y > bottomGuard) return@awaitEachGesture
                                     var dx = 0f
                                     var dy = 0f
                                     var fired = false
                                     while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                            ?: break
+                                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                         if (!change.pressed) break
                                         dx += change.positionChange().x
                                         dy += change.positionChange().y
-                                        // 方向锁定：水平位移要压过垂直位移两倍以上，否则视为滚动。
-                                        if (!fired && dx > openThreshold &&
-                                            dx > abs(dy) * 2f
-                                        ) {
+                                        if (!fired && dx > openThreshold && dx > abs(dy) * 2f) {
                                             fired = true
                                             onOpenChange(true)
                                         }
@@ -549,44 +616,19 @@ private fun ShellSwipeDrawer(
                                     edgeDrag = 0f
                                 }
                             }
+                        } else Modifier
                     )
-                }
+            ) {
+                content()
             }
         }
     )
     if (open) {
-        // ① 左滑收起：铺满全屏、只观察不消费。
-        //    之前挂在抽屉面板上，能不能触发取决于起手落在面板内还是遮罩上，
-        //    面板里的列表一滚就把事件带走了——这就是「有时候左滑没反应」。
-        //    现在从屏幕任何位置向左划都能收起，面板内的列表照常滚动。
+        // 面板右侧空白点击收起（不再铺全屏 Box 盖住抽屉面板导致抽屉内按钮点不动！）
         Box(
             Modifier
                 .fillMaxSize()
-                .pointerInput(closeThreshold) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        var dx = 0f
-                        var dy = 0f
-                        var fired = false
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            dx += change.positionChange().x
-                            dy += change.positionChange().y
-                            if (!fired && dx < -closeThreshold && abs(dx) > abs(dy) * 1.5f) {
-                                fired = true
-                                onOpenChange(false)
-                            }
-                        }
-                    }
-                }
-        )
-        // ② 面板右侧空白点击收起（M3 自带 scrim 点击在本版本没反应，补一层）。
-        Box(
-            Modifier
-                .fillMaxSize()
-                .padding(start = DrawerPanelMaxWidth)
+                .padding(start = 300.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null

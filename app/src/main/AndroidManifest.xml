@@ -11,6 +11,12 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -18,11 +24,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <application
         android:allowBackup="true"
         android:usesCleartextTraffic="true"
@@ -39,17 +47,36 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".runtime.CameraCaptureActivity" android:exported="false" />
-        <activity android:name=".runtime.FloatingVoiceActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <service android:name=".runtime.JarvisAccessibilityService" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+        <activity android:name=".runtime.CameraCaptureActivity" android:exported="false" android:excludeFromRecents="true" android:process=":daemon" />
+        <activity android:name=".runtime.FloatingVoiceActivity" android:exported="false" android:excludeFromRecents="true" android:process=":daemon" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".runtime.AiBrowserActivity" android:exported="false" android:launchMode="singleTask" android:process=":daemon" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <service android:name=".runtime.JarvisAccessibilityService" android:exported="true" android:process=":daemon" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_service_config" />
         </service>
-        <service android:name=".runtime.JarvisNotificationListenerService" android:exported="true" android:label="Jarvis 通知访问" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+        <service android:name=".runtime.JarvisNotificationListenerService" android:exported="true" android:process=":daemon" android:label="Jarvis 通知访问" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
         </service>
-        <service android:name=".runtime.JarvisBridgeService" android:exported="false" android:foregroundServiceType="dataSync" />
-        <service android:name=".runtime.FloatingAssistantService" android:exported="false" android:foregroundServiceType="specialUse">
+        <!-- specialUse 而非 dataSync：本服务是常驻的本地 HTTP 桥 + Node 守护进程看护，
+             不满足 dataSync 语义；且 API 35 起 dataSync 有 24h 内累计 6 小时配额，
+             超时即 RemoteServiceException 崩溃、配额耗尽后当天无法再进前台。
+             见 docs/foreground-service-timeout-fix.md -->
+        <service android:name=".runtime.JarvisBridgeService" android:exported="false" android:process=":daemon" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Persistent on-device local bridge (127.0.0.1:18791) and supervisor for the bundled Node daemon (127.0.0.1:18790) that powers the user's local AI assistant. Must stay resident to keep device capabilities reachable." />
+        </service>
+        <receiver android:name=".runtime.JarvisBootReceiver" android:exported="true" android:process=":daemon" android:directBootAware="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".runtime.DaemonAlarmReceiver" android:exported="false" android:process=":daemon">
+            <intent-filter>
+                <action android:name="com.jarvis.app.action.DAEMON_SCHEDULER_TICK" />
+            </intent-filter>
+        </receiver>
+        <service android:name=".runtime.FloatingAssistantService" android:exported="false" android:process=":daemon" android:foregroundServiceType="specialUse|microphone">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled Jarvis floating assistant for quick voice input, chat and accessibility task progress." />
         </service>
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">

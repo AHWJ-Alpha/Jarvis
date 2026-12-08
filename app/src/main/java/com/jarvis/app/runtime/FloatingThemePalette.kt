@@ -10,6 +10,7 @@ import com.jarvis.ui.theme.ThemeMode
 import com.jarvis.ui.theme.ThemeModeOverride
 import com.jarvis.ui.theme.resolveMode
 import com.jarvis.ui.themes.JarvisThemes
+import java.io.File
 
 /**
  * 浮窗是纯 View 层，拿不到 Compose 的 ColorScheme。[FloatingThemeColors] 把主题模块给出的
@@ -89,12 +90,38 @@ internal object FloatingThemePalette {
         )
     }
 
-    /** mode_override：缺失 / 非法值一律回落 follow（老用户只有 theme_id，不改动其选择）。 */
+    private fun themeModeFile(context: Context): File =
+        File(File(context.applicationContext.filesDir, "jarvis/config"), "ui-theme.txt")
+
+    /** mode_override：优先读取跨进程 ui-theme.txt，再回退 jarvis_config/mode_override。 */
     fun readModeOverride(context: Context): ThemeModeOverride {
+        val fileRaw = runCatching {
+            themeModeFile(context).takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+        if (fileRaw != null) {
+            return ThemeModeOverride.fromKey(fileRaw)
+        }
         val raw = runCatching {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODE_OVERRIDE, null)
         }.getOrNull()
         return ThemeModeOverride.fromKey(raw)
+    }
+
+    /** 将主界面实际明暗 (follow/light/dark) 写入跨进程文件与 SharedPreferences，变化时返回 true。 */
+    fun syncModeOverride(context: Context, rawMode: String?): Boolean {
+        val normalized = ThemeModeOverride.fromKey(rawMode).key
+        val file = themeModeFile(context)
+        val prevFile = runCatching { file.takeIf { it.isFile }?.readText()?.trim() }.getOrNull()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prevPref = runCatching { prefs.getString(KEY_MODE_OVERRIDE, null) }.getOrNull()
+        runCatching {
+            file.parentFile?.mkdirs()
+            file.writeText(normalized)
+        }
+        if (prevPref != normalized) {
+            prefs.edit().putString(KEY_MODE_OVERRIDE, normalized).apply()
+        }
+        return prevFile != normalized || prevPref != normalized
     }
 
     /** 系统当前是否深色；配置变化（含旋转、系统切深浅色）后必须重算，所以每次调用都现读。 */

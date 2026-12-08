@@ -22,21 +22,12 @@ class AccessibilityStartupManager(context: Context) {
     }
 
     fun connectWithRoot(): String {
-        if (isEnabled()) return "Jarvis 无障碍已启用"
-        if (prefs.getInt("rootMode", 1) != 2) return "请先在 root 模式中选择完全模式，或手动开启无障碍"
-
-        val userId = Process.myUid() / 100000
-        val current = shell("settings --user $userId get secure enabled_accessibility_services")
-            ?: return "无法读取当前用户的无障碍设置；请检查 root 授权"
-        val services = current.trim().takeUnless { it == "null" || it.isEmpty() }
-            ?.split(':')?.filter { it.isNotBlank() }.orEmpty()
-        val updated = (services.filterNot { ComponentName.unflattenFromString(it) == component } + component.flattenToString()).joinToString(":")
-        val escaped = updated.replace("'", "'\\''")
-        if (shell("settings --user $userId put secure enabled_accessibility_services '$escaped'") == null ||
-            shell("settings --user $userId put secure accessibility_enabled 1") == null) {
-            return "root 自动连接失败；请手动开启 Jarvis 无障碍服务"
+        if (prefs.getInt("rootMode", 1) != 2) {
+            return if (isEnabled()) "Jarvis 无障碍已启用" else "请先在 root 模式中选择完全模式，或手动开启无障碍"
         }
-        return if (isEnabled()) "已启用 Jarvis 无障碍；服务正在连接" else "系统未确认无障碍已启用；请手动检查"
+        val granted = RootSystemController.grantAllPermissions(appContext)
+        if (isEnabled() || granted.ok) return "已通过 Root 自动启用无障碍、通知访问、悬浮窗与省电白名单"
+        return "root 自动连接失败；请手动开启 Jarvis 无障碍服务"
     }
 
     private fun shell(command: String): String? = runCatching {

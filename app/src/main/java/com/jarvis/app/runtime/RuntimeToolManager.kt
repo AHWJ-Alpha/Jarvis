@@ -9,6 +9,7 @@ import android.os.Process
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 enum class ToolSource(val label: String) {
@@ -95,17 +96,63 @@ class RuntimeToolManager(private val context: Context) {
         }
     }
 
-    /** A structured entry point for OpenClaw; only catalogued tools can run. */
+    /** A structured entry point for OpenClaw; only catalogued tools can run or be installed. */
     fun capability(arguments: JSONObject): CapabilityResult = when (arguments.optString("action", "list")) {
         "list" -> CapabilityResult(true, "已检查运行时工具", JSONObject().put("tools", JSONArray().apply {
             inspect().forEach { status ->
                 put(JSONObject().put("id", status.id).put("label", status.label)
                     .put("source", status.source.name).put("path", status.path)
+                    .put("installPackage", status.installPackage)
                     .put("installed", status.source != ToolSource.MISSING))
             }
         }))
         "run" -> runTool(arguments)
-        else -> CapabilityResult(false, "只支持 list 或 run")
+        "install" -> installToolById(arguments)
+        else -> CapabilityResult(false, "只支持 list、run 或 install")
+    }
+
+    private fun installToolById(request: JSONObject): CapabilityResult {
+        val id = request.optString("tool").trim().lowercase()
+        val status = inspect().firstOrNull { it.id == id || it.label.equals(id, ignoreCase = true) }
+            ?: return CapabilityResult(false, "未知工具：$id")
+        if (status.source != ToolSource.MISSING) {
+            return CapabilityResult(true, "${status.label} 已经安装并可用（${status.source.label}：${status.path}）",
+                JSONObject().put("id", status.id).put("installed", true).put("path", status.path))
+        }
+        val fullRoot = context.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1) == 2
+        if (fullRoot && File(termuxPrefix, "bin/pkg").isFile) {
+            val cmd = buildString {
+                append("export PREFIX=${quote(termuxPrefix)} HOME=${quote("/data/user/$androidUserId/com.termux/files/home")} TMPDIR=${quote("$termuxPrefix/tmp")} DEBIAN_FRONTEND=noninteractive; ")
+                append("export LD_LIBRARY_PATH=\"\$PREFIX/lib\" PATH=\"\$PREFIX/bin:\$PATH\"; ")
+                append("pkg install -y ${quote(status.installPackage)}")
+            }
+            val rootInstalled = runCatching {
+                val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+                runCatching { proc.outputStream.close() }
+                val out = StringBuilder()
+                val reader = startSafeReader(proc.inputStream, 8000, out)
+                val finished = proc.waitFor(90, TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    runCatching { proc.inputStream.close() }
+                    reader.interrupt()
+                }
+                reader.join(1000)
+                finished && proc.exitValue() == 0
+            }.getOrDefault(false)
+            if (rootInstalled) {
+                val refreshed = inspect().firstOrNull { it.id == status.id }
+                if (refreshed != null && refreshed.source != ToolSource.MISSING) {
+                    return CapabilityResult(
+                        true,
+                        "已通过 root + Termux 静默安装 ${status.label}（路径：${refreshed.path}）",
+                        JSONObject().put("id", refreshed.id).put("installed", true).put("path", refreshed.path)
+                    )
+                }
+            }
+        }
+        val result = install(status)
+        return CapabilityResult(result.success, result.message, JSONObject().put("id", status.id).put("requested", result.success))
     }
 
     private fun runTool(request: JSONObject): CapabilityResult {
@@ -130,7 +177,7 @@ class RuntimeToolManager(private val context: Context) {
             return CapabilityResult(false, "工作目录必须是绝对路径")
         }
         val timeout = request.optInt("timeoutSeconds", 30).coerceIn(1, 120)
-        val command = buildString {
+        val innerCmd = buildString {
             if (status.source == ToolSource.TERMUX || status.path.startsWith("$termuxPrefix/")) {
                 append("export PREFIX=${quote(termuxPrefix)} HOME=${quote("/data/user/$androidUserId/com.termux/files/home")} TMPDIR=${quote("$termuxPrefix/tmp")}; ")
                 append("export LD_LIBRARY_PATH=\"\$PREFIX/lib\" PATH=\"\$PREFIX/bin:\$PATH\"; ")
@@ -144,23 +191,18 @@ class RuntimeToolManager(private val context: Context) {
             if (bundledNode) append("/system/bin/linker64 ${quote(status.path)}") else append(quote(status.path))
             args.forEach { append(" ${quote(it)}") }
         }
+        val command = "{ $innerCmd; } </dev/null & _jpid=\$!; (sleep $timeout; kill -9 \$_jpid 2>/dev/null) >/dev/null 2>&1 </dev/null & _w=\$!; wait \$_jpid; _rc=\$?; kill \$_w 2>/dev/null; exit \$_rc"
         return runCatching {
             val child = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            runCatching { child.outputStream.close() }
             val output = StringBuilder()
-            val reader = Thread {
-                child.inputStream.bufferedReader().use { stream ->
-                    val buffer = CharArray(1024)
-                    while (true) {
-                        val count = stream.read(buffer)
-                        if (count < 0) break
-                        synchronized(output) {
-                            if (output.length < 12000) output.append(buffer, 0, minOf(count, 12000 - output.length))
-                        }
-                    }
-                }
-            }.apply { start() }
+            val reader = startSafeReader(child.inputStream, 12000, output)
             val finished = child.waitFor(timeout.toLong(), TimeUnit.SECONDS)
-            if (!finished) child.destroyForcibly()
+            if (!finished) {
+                child.destroyForcibly()
+                runCatching { child.inputStream.close() }
+                reader.interrupt()
+            }
             reader.join(1000)
             val exitCode = if (finished) child.exitValue() else -1
             CapabilityResult(finished && exitCode == 0,
@@ -232,12 +274,14 @@ class RuntimeToolManager(private val context: Context) {
             else ProcessBuilder("/system/bin/sh", "-c", script)
             process.redirectErrorStream(true)
             val child = process.start()
+            runCatching { child.outputStream.close() }
             val output = StringBuilder()
-            val reader = Thread {
-                child.inputStream.bufferedReader().useLines { lines -> lines.forEach { line -> output.appendLine(line) } }
-            }.apply { start() }
+            val reader = startSafeReader(child.inputStream, 8000, output)
             if (!child.waitFor(2200, TimeUnit.MILLISECONDS)) {
                 child.destroyForcibly()
+                runCatching { child.inputStream.close() }
+                reader.interrupt()
+                reader.join(300)
                 return@runCatching emptyMap()
             }
             reader.join(500)
@@ -247,5 +291,31 @@ class RuntimeToolManager(private val context: Context) {
                 if (separator <= 0) null else line.substring(0, separator) to line.substring(separator + 1).trim()
             }.filter { (name, path) -> name in commands && path.startsWith("/") }.toMap()
         }.getOrDefault(emptyMap())
+    }
+
+    companion object {
+        internal fun readStreamSafely(input: InputStream, maxChars: Int, out: StringBuilder) {
+            try {
+                input.bufferedReader().use { stream ->
+                    val buffer = CharArray(1024)
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        synchronized(out) {
+                            if (out.length < maxChars) {
+                                out.append(buffer, 0, minOf(count, maxChars - out.length))
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        internal fun startSafeReader(input: InputStream, maxChars: Int, out: StringBuilder): Thread =
+            Thread({ readStreamSafely(input, maxChars, out) }, "jarvis-tool-reader").apply {
+                isDaemon = true
+                start()
+            }
     }
 }

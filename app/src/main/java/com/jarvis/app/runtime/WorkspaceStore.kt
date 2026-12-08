@@ -1,9 +1,14 @@
 package com.jarvis.app.runtime
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * 一个风味工作区的档案。
@@ -14,6 +19,9 @@ import java.io.File
  * @property archived true 表示已归档：设置/工作区列表默认不显示，数据（档案 + 对话）全部保留。
  * @property dirUri SAF 目录的持久化 URI（TakePersistableUriPermission 之后可长期读），空串表示未绑定。
  * @property dirLabel 目录显示名，仅用于界面；空串时由界面回退到「未绑定」文案。
+ * @property description AI 或用户为该工作区写下的招牌 / 说明。
+ * @property createdByAi true 表示由 AI 自主创建或接管安排的工作区。
+ * @property updatedAt 最近更新时间戳（毫秒）。
  */
 data class WorkspaceProfile(
     val name: String,
@@ -22,7 +30,10 @@ data class WorkspaceProfile(
     val worldBook: String = "",
     val archived: Boolean = false,
     val dirUri: String = "",
-    val dirLabel: String = ""
+    val dirLabel: String = "",
+    val description: String = "",
+    val createdByAi: Boolean = false,
+    val updatedAt: Long = 0L
 ) {
     fun resolvedMentorPrompt(global: String): String =
         if (useGlobalPersona) global else mentorPrompt.ifBlank { global }
@@ -41,6 +52,9 @@ data class WorkspaceProfile(
         .put("archived", archived)
         .put("dirUri", dirUri)
         .put("dirLabel", dirLabel)
+        .put("description", description)
+        .put("createdByAi", createdByAi)
+        .put("updatedAt", updatedAt)
 
     companion object {
         const val DEFAULT_NAME = "默认工作区"
@@ -54,15 +68,20 @@ data class WorkspaceProfile(
                 worldBook = json.optString("worldBook"),
                 archived = json.optBoolean("archived", false),
                 dirUri = json.optString("dirUri").trim(),
-                dirLabel = json.optString("dirLabel").trim()
+                dirLabel = json.optString("dirLabel").trim(),
+                description = json.optString("description").trim().take(240),
+                createdByAi = json.optBoolean("createdByAi", false),
+                updatedAt = json.optLong("updatedAt", 0L)
             )
         }
     }
 }
 
 /** Stores workspace settings separately from chat history so an empty workspace persists. */
-class WorkspaceStore(context: Context) {
-    private val file = File(context.applicationContext.filesDir, "jarvis/workspaces.json")
+class WorkspaceStore(private val rootDir: File) {
+    constructor(context: Context) : this(context.applicationContext.filesDir)
+
+    private val file = File(rootDir, "jarvis/workspaces.json")
 
     /** 全部工作区，含已归档；调用方自行按 [WorkspaceProfile.archived] 过滤显示。 */
     fun load(conversationWorkspaceNames: List<String> = emptyList()): List<WorkspaceProfile> = synchronized(lock) {
@@ -91,7 +110,51 @@ class WorkspaceStore(context: Context) {
             file.writeText(temporary.readText())
             temporary.delete()
         }
+        notifyChanged()
     }
 
-    companion object { private val lock = Any() }
+    companion object {
+        private val lock = Any()
+        private val _changeVersion = MutableStateFlow(0L)
+        val changeVersion: StateFlow<Long> = _changeVersion.asStateFlow()
+
+        fun notifyChanged() {
+            _changeVersion.value = _changeVersion.value + 1L
+        }
+
+        fun workspaceSlug(name: String): String {
+            val trimmed = name.trim()
+            val readable = trimmed.map { ch ->
+                if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch == '-' || ch.code in 0x4E00..0x9FA5) {
+                    ch
+                } else '_'
+            }.joinToString("").replace(Regex("_+"), "_").trim('_').take(24).ifBlank { "ws" }
+            val hashBytes = MessageDigest.getInstance("SHA-256")
+                .digest(trimmed.lowercase(Locale.ROOT).toByteArray(Charsets.UTF_8))
+            val shortHash = hashBytes.take(4).joinToString("") { "%02x".format(it) }
+            return "${readable}_${shortHash}"
+        }
+
+        fun turfRootDir(rootDir: File): File = File(rootDir, "jarvis/workspace-turf")
+
+        fun workspaceDir(rootDir: File, workspaceName: String): File =
+            File(turfRootDir(rootDir), workspaceSlug(workspaceName))
+
+        fun workspaceDir(context: Context, workspaceName: String): File =
+            workspaceDir(context.applicationContext.filesDir, workspaceName)
+
+        fun renameWorkspaceDir(rootDir: File, oldName: String, newName: String): Boolean {
+            if (oldName.trim() == newName.trim()) return false
+            val src = workspaceDir(rootDir, oldName)
+            val dst = workspaceDir(rootDir, newName)
+            if (!src.exists() || src.canonicalPath == dst.canonicalPath || dst.exists()) return false
+            dst.parentFile?.mkdirs()
+            val moved = runCatching {
+                if (src.renameTo(dst)) true
+                else src.copyRecursively(dst, overwrite = false) && src.deleteRecursively()
+            }.getOrDefault(false)
+            if (moved) notifyChanged()
+            return moved
+        }
+    }
 }

@@ -17,17 +17,30 @@ object DeviceTaskCoordinator {
     /** 任务归属键：删除会话时只取消属于该会话的动作，其它会话与无障碍服务不受影响。 */
     fun conversationOwner(conversationId: String): String = "conversation:$conversationId"
 
-    suspend fun <T> run(label: String, ownerKey: String? = null, block: suspend () -> T): T = mutex.withLock {
+    suspend fun <T> run(
+        label: String,
+        ownerKey: String? = null,
+        publishResultToOverlay: Boolean = true,
+        block: suspend () -> T
+    ): T = mutex.withLock {
         val entry = registry.begin("task-${sequence.incrementAndGet()}", ownerKey.orEmpty(), label)
         FloatingAssistantController.taskStarted(label)
         try {
             val result = block()
-            FloatingAssistantController.taskFinished(if (entry.cancelled) entry.result else result.toString())
+            val overlayResult = when {
+                entry.cancelled -> entry.result
+                publishResultToOverlay -> result.toString()
+                else -> ""
+            }
+            FloatingAssistantController.taskFinished(overlayResult, suppressReturnChoice = !publishResultToOverlay)
             result
         } catch (error: Throwable) {
-            FloatingAssistantController.taskFinished(
-                if (entry.cancelled) entry.result else "任务结束：${error.message ?: error.javaClass.simpleName}"
-            )
+            val overlayError = when {
+                entry.cancelled -> entry.result
+                publishResultToOverlay -> "任务结束：${error.message ?: error.javaClass.simpleName}"
+                else -> ""
+            }
+            FloatingAssistantController.taskFinished(overlayError, suppressReturnChoice = !publishResultToOverlay)
             throw error
         } finally {
             registry.finish(entry.id)

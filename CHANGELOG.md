@@ -2,7 +2,15 @@
 
 ## 0.0.17
 
-### Theme lineup: 4+1 cold mist
+### Runtime, Companion & Automation Upgrades
+- **Jarvis Daemon v2 (`127.0.0.1:18790`) + Web Console**: Persistent SSE event bus, L0–L4 persona/state/memory/integrity engines, session workspaces, mid-run steering, and LAN/Tailscale remote web console.
+- **Floating Assistant Self-Healing & Real-Time Sync**: Fixed `:daemon` unguarded stream crashes, added automatic `FloatingAssistantService` & accessibility recovery, streaming bubble sync, and overlay isolation for background proactive tasks.
+- **Built-in AI Browser & Real-Time Search**: Added `AiBrowserActivity` + `JarvisWebBrowserManager` (silent background WebView search/read/click shared with interactive foreground browser UI) and `web-search.mjs` (Tavily / Brave / Serper / custom API + browser fallback).
+- **Screen-Off Auto-Browse & Account Takeover**: Added `PARTIAL_WAKE_LOCK` leases and screen-off display recovery in `VirtualDisplayController` and `ChatGuard24hManager` so background video auto-browsing, virtual-screen account takeover, and `RemoteInput` message replies continue seamlessly while the physical screen is off.
+- **Unsaved File Auto-Save + AI-Dynamic Praise Popup (`UnsavedFileGuard`)**: Detects unsaved-close confirmation dialogs via accessibility, auto-clicks Save, and wakes the AI with `credit-claiming-praise` Skill (plus AI-editable `jarvis_persona_prompts` `update_unsaved_save_prompts` fallback templates) to claim credit in-character.
+- **Anti-Stall & Direct Progression Skill (`anti-stall-progression`)**: Bundled `SKILL.md` for both OpenClaw and Daemon, runtime 0-token stall/confirmation-loop detector in `integrity-monitor.mjs` & `context-builder.mjs`, and cleaned stock `AGENTS.md` / `USER.md` / `SOUL.md` workspace directives.
+
+### Theme lineup: `mist_night` (雾夜缠影)
 
 - Fine-tune `deep_night` (深海夜航) and `ink_moon` (水墨山月); reduce the sweetness of `sakura_night` (樱夜校园); move `paper_minimal` (纸感极简) onto the cold-mist light palette.
 - Remove `morning_bento` and add `mist_night` (雾夜缠影) with a glass/frost/breathing global look.
