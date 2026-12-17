@@ -1650,7 +1650,10 @@ object VirtualDisplayController {
      * 3. 按 intervalSeconds 后台持续抓帧 OCR，画面有新变化时调用主模型智能判断（如“哪句话针对自己”），
      *    自动决定静默忽略 / 粘贴发送中文回复 / 点击文字 / 滑动屏幕。
      */
-    private val CHAT_CHROME_WORDS = setOf("发送", "语音", "相册", "拍照", "泡泡", "表情", "更多功能", "听筒模式", "聊天设置", "输入")
+    private val CHAT_CHROME_WORDS = setOf(
+        "发送", "语音", "相册", "拍照", "泡泡", "表情", "更多功能", "听筒模式", "聊天设置", "输入",
+        "按住 说话", "按住说话", "语音输入", "正在输入...", "未读", "置顶", "折叠的群聊"
+    )
 
     private fun extractChatBodyLines(elements: JSONArray): List<String> =
         extractSortedOcrLines(elements).filter { line ->
@@ -1659,6 +1662,7 @@ object VirtualDisplayController {
                 !line.startsWith("返回消息未读") &&
                 !line.endsWith("的资料卡") &&
                 !line.matches(Regex("^\\(\\d+\\)$")) &&
+                !line.matches(Regex("^\\d{1,3}%$")) &&
                 !line.matches(Regex("^\\d{1,2}:\\d{2}$"))
         }
 
@@ -1906,6 +1910,33 @@ object VirtualDisplayController {
         return recovered
     }
 
+    internal fun shouldBlockVirtualQqTakeover(
+        packageName: String,
+        napCatEnabled: Boolean,
+        napCatPresentOrActive: Boolean,
+        napCatRiskCooldown: Boolean,
+        forceVirtualDisplay: Boolean = false
+    ): String? {
+        if (!packageName.equals("com.tencent.mobileqq", ignoreCase = true) || forceVirtualDisplay) return null
+        if (napCatRiskCooldown) {
+            return "已拦截后台虚拟屏接管 QQ：当前处于 QQ 风控冷却保护期，严禁自动化操作 QQ，请先关闭 VPN 用手Q 正常静置养号。"
+        }
+        if (napCatEnabled && napCatPresentOrActive) {
+            return "已拦截后台虚拟屏接管 QQ：本机已启用 NapCat QQ 通道，严禁虚拟屏与 NapCat 双通道混跑触发 QQ 风控；请直接使用 jarvis_napcat_qq，或停用 NapCat 后再走原生通知托管。"
+        }
+        return null
+    }
+
+    internal fun computeNavRetryDelayMs(consecutiveFailures: Int): Long {
+        val schedule = longArrayOf(15_000L, 30_000L, 60_000L, 120_000L, 180_000L)
+        return schedule[(consecutiveFailures - 1).coerceIn(0, schedule.lastIndex)]
+    }
+
+    internal fun shouldAbortStuckNavigation(
+        consecutiveFailures: Int,
+        maxAllowedFailures: Int = 6
+    ): Boolean = consecutiveFailures >= maxAllowedFailures
+
     private fun startVirtualTakeover(context: Context, arguments: JSONObject): CapabilityResult {
         checkThermalGuard(context)?.let { return it }
         val appQuery = arguments.optString("app", arguments.optString("package", "")).trim()
@@ -1914,6 +1945,15 @@ object VirtualDisplayController {
         }
         val targetPkg = resolvePackage(context, appQuery)
             ?: return CapabilityResult(false, "未找到已安装的应用：$appQuery")
+        shouldBlockVirtualQqTakeover(
+            packageName = targetPkg,
+            napCatEnabled = NapCatOneBotBridge.loadConfig(context).enabled,
+            napCatPresentOrActive = NapCatOneBotBridge.isNapCatPresentOrConfiguredForQq(context),
+            napCatRiskCooldown = NapCatOneBotBridge.isRiskControlCoolingDown(),
+            forceVirtualDisplay = arguments.optBoolean("forceVirtualDisplay", false)
+        )?.let { blockReason ->
+            return CapabilityResult(false, blockReason)
+        }
         val targetChat = arguments.optString("target", arguments.optString("channel", "")).trim()
         val goal = arguments.optString(
             "goal",
@@ -1922,6 +1962,7 @@ object VirtualDisplayController {
         val intervalSec = arguments.optInt("intervalSeconds", 20).coerceIn(5, 120)
         val durationMin = arguments.optInt("durationMinutes", 120).coerceIn(1, 360)
         val createRule = arguments.optBoolean("createRule", false)
+        val visionForImages = arguments.optBoolean("visionForImages", true)
 
         if (takeoverRunning && takeoverPackage.equals(targetPkg, ignoreCase = true) && isTargetActiveOnDisplay0(context, targetPkg)) {
             return CapabilityResult(
@@ -2050,12 +2091,21 @@ object VirtualDisplayController {
                     var wasYieldedToMainScreen = false
                     var loggedYieldNotice = false
                     var loggedEmptyVdNotice = false
-                    val escapeAttemptCounts = mutableMapOf<Int, Int>()
+                    var escapeAttemptCounts = mutableMapOf<Int, Int>()
                     var lastEscapeContainMs = 0L
                     var lastNavRetryMs = 0L
+                    var consecutiveNavFailures = 0
 
                     while (alive() && System.currentTimeMillis() < deadline) {
                         val tickStart = System.currentTimeMillis()
+                        if (targetPkg.equals("com.tencent.mobileqq", ignoreCase = true) && NapCatOneBotBridge.isRiskControlCoolingDown(tickStart)) {
+                            val riskMsg = "QQ 触发风控冷却保护，已自动停止后台虚拟屏接管并释放虚拟屏"
+                            takeoverLastDecision = riskMsg
+                            appendTakeoverLog(riskMsg)
+                            PersistentCognitiveRuntime.recordTakeoverStopped(context, targetPkg, completed = false, summary = riskMsg)
+                            releaseDisplay()
+                            break
+                        }
                         takeoverTicks += 1
                         // 强校验目标包名读取跨屏无障碍节点树（displayId > 0 时严禁误扫主屏或 OCR 抓错屏）
                         val elements = AccessibilityController.inspectDisplayElements(displayId, targetPkg)
@@ -2169,32 +2219,47 @@ object VirtualDisplayController {
                                 loggedYieldNotice = false
                                 loggedEmptyVdNotice = false
                                 if (targetChat.isNotBlank() && !isInsideTargetChat(elements, targetChat)) {
-                                    if (nowMs - lastNavRetryMs >= 10_000L) {
+                                    val retryDelay = computeNavRetryDelayMs(consecutiveNavFailures + 1)
+                                    if (nowMs - lastNavRetryMs >= retryDelay) {
                                         lastNavRetryMs = nowMs
                                         val entered = enterTargetChatOnVirtualDisplay(displayId, targetPkg, targetChat, maxAttempts = 2)
-                                        takeoverLastDecision = if (entered) {
-                                            "检测到虚拟屏偏离目标会话，已自动导航重新进入「$targetChat」"
+                                        if (entered) {
+                                            consecutiveNavFailures = 0
+                                            takeoverLastDecision = "检测到虚拟屏偏离目标会话，已自动导航重新进入「$targetChat」"
+                                            appendTakeoverLog(takeoverLastDecision)
                                         } else {
-                                            "虚拟屏当前未在「$targetChat」聊天页，将继续自动尝试返回并定位进入"
+                                            consecutiveNavFailures += 1
+                                            if (shouldAbortStuckNavigation(consecutiveNavFailures)) {
+                                                val stuckMsg = "连续 $consecutiveNavFailures 次未能进入「$targetChat」，为防高频无效点击触发风控与耗电，已自动停止接管并释放虚拟屏"
+                                                takeoverLastDecision = stuckMsg
+                                                appendTakeoverLog(stuckMsg)
+                                                PersistentCognitiveRuntime.recordTakeoverStopped(context, targetPkg, completed = false, summary = stuckMsg)
+                                                releaseDisplay()
+                                                break
+                                            }
+                                            takeoverLastDecision = "虚拟屏当前未在「$targetChat」聊天页（第 $consecutiveNavFailures 次退避等待）"
+                                            appendTakeoverLog(takeoverLastDecision)
                                         }
-                                        appendTakeoverLog(takeoverLastDecision)
                                     }
                                     PersistentCognitiveRuntime.recordTakeoverCheckpoint(
                                         context, targetPkg, takeoverTicks, takeoverRepliesSent, false, elements.length(), takeoverLastDecision, displayId
                                     )
                                 } else {
+                                    consecutiveNavFailures = 0
                                     val ocrLines = extractSortedOcrLines(elements)
                                     val chatBodyLines = extractChatBodyLines(elements)
                                     val currentTail = chatBodyLines.takeLast(5)
                                     val ingested = memoryStore.ingestOcrLines(context, channelKey, ocrLines)
-                                    val capturedMedia = captureIncomingMediaForTakeover(
-                                        elements = elements,
-                                        displayId = displayId,
-                                        screenWidth = DEFAULT_WIDTH,
-                                        screenHeight = DEFAULT_HEIGHT,
-                                        seenImageHashes = seenImageHashes,
-                                        seenAnchorKeys = seenAnchorKeys
-                                    )
+                                    val capturedMedia = if (visionForImages) {
+                                        captureIncomingMediaForTakeover(
+                                            elements = elements,
+                                            displayId = displayId,
+                                            screenWidth = DEFAULT_WIDTH,
+                                            screenHeight = DEFAULT_HEIGHT,
+                                            seenImageHashes = seenImageHashes,
+                                            seenAnchorKeys = seenAnchorKeys
+                                        )
+                                    } else null
                                     // 不仅看“历史从未出现过的新文案”，还要看“底部有序聊天流是否发生了新变化”（解决重复戳一戳/重复短消息如“？”“在吗”被去重漏检的问题！）
                                     val tailChanged = currentTail.isNotEmpty() && lastChatTail.isNotEmpty() && currentTail != lastChatTail
                                     val effectiveNewLines = buildList {
@@ -2377,6 +2442,7 @@ object VirtualDisplayController {
         val intervalSec = arguments.optInt("intervalSeconds", 8).coerceIn(4, 90)
         val durationMin = arguments.optInt("durationMinutes", 60).coerceIn(1, 240)
         val replyImmediately = arguments.optBoolean("replyImmediately", true)
+        val visionForImages = arguments.optBoolean("visionForImages", true)
         val fullRoot = isFullRoot(context)
 
         synchronized(takeoverLifecycleLock) {
@@ -2492,7 +2558,7 @@ object VirtualDisplayController {
                                             val chatBodyLines = extractChatBodyLines(elements)
                                             val currentTail = chatBodyLines.takeLast(5)
                                             val ingested = memoryStore.ingestOcrLines(context, activeChannelKey, ocrLines)
-                                            val capturedMedia = if (effectiveIsChat) {
+                                            val capturedMedia = if (effectiveIsChat && visionForImages) {
                                                 captureIncomingMediaForTakeover(
                                                     elements = elements,
                                                     displayId = 0,
@@ -2604,7 +2670,7 @@ object VirtualDisplayController {
                                     val chatBodyLines = extractChatBodyLines(vdEls)
                                     val currentTail = chatBodyLines.takeLast(5)
                                     val ingested = memoryStore.ingestOcrLines(context, activeChannelKey, ocrLines)
-                                    val capturedMedia = if (effectiveIsChat) {
+                                    val capturedMedia = if (effectiveIsChat && visionForImages) {
                                         captureIncomingMediaForTakeover(
                                             elements = vdEls,
                                             displayId = vdDisplayId,

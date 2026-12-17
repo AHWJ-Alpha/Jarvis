@@ -118,6 +118,8 @@ class DeviceCapabilityBridge(private val context: Context) {
             "skill.handbook" -> SkillHandbookManager(context).executeCapability(request.arguments)
             "butler.hub" -> ButlerEventHub.executeCapability(context, request.arguments)
             "chat.guard" -> ChatGuard24hManager.executeCapability(context, request.arguments)
+            "napcat.qq" -> NapCatOneBotBridge.executeCapability(context, request.arguments)
+            "system.health" -> SystemHealthManager.executeCapability(context, request.arguments)
             "device.info" -> {
                 val devFacts = CognitiveWorldModel.refreshDeviceFacts(context)
                 val activeIntents = PersistentCognitiveRuntime.intentionStore(context).list()
@@ -135,6 +137,16 @@ class DeviceCapabilityBridge(private val context: Context) {
                     .put("isCharging", devFacts.charging)
                     .put("batteryTemperatureC", if (devFacts.batteryTemperatureC.isFinite()) devFacts.batteryTemperatureC else JSONObject.NULL)
                     .put("thermalStatus", devFacts.thermalStatus)
+                    .put("ramTotalMb", devFacts.ramTotalMb)
+                    .put("ramAvailableMb", devFacts.ramAvailableMb)
+                    .put("ramUsedPercent", devFacts.ramUsedPercent)
+                    .put("swapUsedMb", devFacts.swapUsedMb)
+                    .put("lowMemory", devFacts.lowMemory)
+                    .put("memoryPressure", devFacts.memoryPressure)
+                    .put("cpuCores", devFacts.cpuCores)
+                    .put("cpuUsagePercent", devFacts.cpuUsagePercent)
+                    .put("cpuPressure", devFacts.cpuPressure)
+                    .put("healthLevel", devFacts.healthLevel)
                     .put("screenOn", devFacts.screenOn)
                     .put("keyguardLocked", devFacts.keyguardLocked)
                     .put("worldSnapshotStale", devFacts.isStale())
@@ -192,7 +204,7 @@ class DeviceCapabilityBridge(private val context: Context) {
             "device.info", "camera.capture", "accessibility.inspect", "accessibility.click",
             "accessibility.input", "accessibility.global", "app.launch", "intent.open",
             "device.media", "assistant.overlay", "automation.manage", "companion.memory", "persona.prompts", "workspace.manage",
-            "phone.action", "plugin.manage", "virtual.screen", "cognitive.runtime", "ui.inject", "root.system", "social.watchdog", "app.settings", "skill.handbook", "butler.hub", "chat.guard",
+            "phone.action", "plugin.manage", "virtual.screen", "cognitive.runtime", "ui.inject", "root.system", "social.watchdog", "app.settings", "skill.handbook", "butler.hub", "chat.guard", "napcat.qq", "system.health",
             "scheduler.sync", "web.browser",
             "ocr.read", "notification.read", "root.exec", "accessibility.perform", "accessibility.swipe", "operation.memory", "runtime.tools"
         )

@@ -227,6 +227,15 @@ function handleSseEvent(eventName, payload) {
     case "state_updated":
       refreshPersonaAndState().catch(() => {});
       break;
+    case "memory_updated":
+      refreshMemories().catch(() => {});
+      break;
+    case "workspace_updated":
+      refreshWorkspaces().catch(() => {});
+      apiFetch("/api/sessions?includeArchived=true")
+        .then((res) => patchState({ sessions: res.sessions || [] }))
+        .catch(() => {});
+      break;
     case "device_event":
       refreshStateOnly().catch(() => {});
       break;
@@ -237,7 +246,7 @@ function handleSseEvent(eventName, payload) {
     case "session_compacted":
       if (sid) loadSessionMessages(sid).catch(() => {});
       refreshPersonaAndState().catch(() => {});
-      showToast("会话历史已安全折叠并保存检查点");
+      showToast("已自动整理较早对话记录");
       break;
     default:
       break;

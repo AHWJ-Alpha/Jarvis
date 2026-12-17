@@ -46,6 +46,55 @@ function overlapStats(kwsA, kwsB) {
   return { count, ratio: denom > 0 ? count / denom : 0 };
 }
 
+export function extractAutoMemoryCandidate(userText) {
+  const clean = String(userText || "").replace(/\s+/g, " ").trim();
+  if (clean.length < 6 || clean.length > 220) return null;
+  if (/[?？]\s*$/.test(clean) || /(?:吗|呢|是不是|对不对|好不好|行不行|什么|怎么|为什么)[!！。？?\s]*$/.test(clean)) {
+    return null;
+  }
+  if (/^(?:请|帮我|快|去|先|立即|马上|试着)?\s*(?:打开|关闭|查|搜|测试|截屏|扫码|重启|清理|优化|停止|杀掉|切换|看下|看看|发个|发条|汇报|执行)/.test(clean)) {
+    return null;
+  }
+
+  const addrMatch = /(?:以后|平时|请)?(?:都)?(?:叫我|称呼我|喊我)(?:为)?\s*[「“"]?([^\s，。！？,!?」”"]{1,16})[」”"]?/.exec(clean);
+  if (addrMatch && addrMatch[1]) {
+    return {
+      type: "relationship",
+      importance: 5,
+      content: `用户希望被称呼为「${addrMatch[1].trim()}」`
+    };
+  }
+
+  const remMatch = /(?:^|[，,。；;\s])(?:请|帮我)?(?:一定|务必)?记住[：:，,\s]*(.+)$/.exec(clean);
+  if (remMatch && remMatch[1] && remMatch[1].trim().length >= 4) {
+    return {
+      type: "fact",
+      importance: 4,
+      content: remMatch[1].trim().slice(0, 240)
+    };
+  }
+
+  const prefMatch = /(我(?:比较|最|特别|很|一直|超)?(?:喜欢|爱吃|爱喝|爱看|讨厌|不喜欢|过敏)[^。！？\n]{2,60})/.exec(clean);
+  if (prefMatch && prefMatch[1]) {
+    return {
+      type: "preference",
+      importance: 3,
+      content: prefMatch[1].trim().slice(0, 200)
+    };
+  }
+
+  const habitMatch = /(我(?:平时|每天|一般|通常|习惯)[^。！？\n]{4,60})/.exec(clean);
+  if (habitMatch && habitMatch[1]) {
+    return {
+      type: "habit",
+      importance: 3,
+      content: habitMatch[1].trim().slice(0, 200)
+    };
+  }
+
+  return null;
+}
+
 export function createMemoryEngine(dataDir) {
   const memDir = ensureDir(path.join(dataDir, "memory"));
   const storeFile = path.join(memDir, "long_term.json");
@@ -216,6 +265,25 @@ export function createMemoryEngine(dataDir) {
       picked.push(card);
       lines.push(line);
       chars += line.length + 1;
+    }
+
+    if (picked.length > 0) {
+      const needTouchIds = new Set(
+        picked
+          .filter((c) => !c.lastAccessedAt || (nowMs - Number(c.lastAccessedAt)) >= 60_000)
+          .map((c) => c.id)
+      );
+      if (needTouchIds.size > 0) {
+        const allCards = loadAll();
+        let touched = false;
+        for (let i = 0; i < allCards.length; i++) {
+          if (needTouchIds.has(allCards[i].id)) {
+            allCards[i] = { ...allCards[i], lastAccessedAt: nowMs };
+            touched = true;
+          }
+        }
+        if (touched) saveAll(allCards);
+      }
     }
 
     return {

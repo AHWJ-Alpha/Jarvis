@@ -11,6 +11,7 @@ import { createIntegrityMonitor } from "../../main/assets/daemon/core/integrity-
 import { createSessionWorkspaceStore } from "../../main/assets/daemon/core/session-workspace.mjs";
 import { loadActiveSkillBlocks } from "../../main/assets/daemon/core/skill-loader.mjs";
 import { buildTurnMessages, detectPreviousAssistantStall } from "../../main/assets/daemon/core/context-builder.mjs";
+import { HARDWARE_TOOL_MAP, createBridgeClient } from "../../main/assets/daemon/core/bridge-client.mjs";
 
 function mkTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -163,4 +164,19 @@ test("createPersonaEngine migrates untouched legacy behavior_policy.json while p
   const pCustom = createPersonaEngine(customDir).getPolicy();
   assert.equal(pCustom.initiativeLevel, "low");
   assert.equal(pCustom.styleGuidelines, "用户自定义口吻规则");
+});
+
+test("qq-hybrid-hosting skill loads and bridge-client exposes napcat.qq and QQ native actions", () => {
+  const qqSkill = loadActiveSkillBlocks({ queryText: "帮我开启QQ托管，顺便发条QQ空间说说和加好友" });
+  assert.ok(qqSkill.includes("### Skill: qq-hybrid-hosting"));
+  assert.ok(qqSkill.includes("jarvis_napcat_qq"));
+  assert.ok(qqSkill.includes("qq_post_qzone"));
+  assert.ok(qqSkill.includes("qq_add_friend"));
+
+  assert.equal(HARDWARE_TOOL_MAP.jarvis_napcat_qq?.capability, "napcat.qq");
+  const defs = createBridgeClient().getToolDefinitions();
+  assert.ok(defs.some((t) => t.function.name === "jarvis_napcat_qq"));
+  const phoneTool = defs.find((t) => t.function.name === "jarvis_phone_action");
+  assert.ok(phoneTool?.function.description.includes("qq_post_qzone"));
+  assert.ok(phoneTool?.function.description.includes("qq_add_friend"));
 });

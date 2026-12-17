@@ -9,11 +9,84 @@ export function detectPreviousAssistantStall(text) {
   return PREV_STALL_REGEX.test(clean);
 }
 
-function compactMessages(messages, maxMessages = 14) {
-  return (Array.isArray(messages) ? messages : [])
-    .filter((m) => m && (m.role === "user" || m.role === "assistant") && String(m.content || "").trim().length > 0)
-    .slice(-maxMessages)
-    .map((m) => ({ role: m.role, content: String(m.content) }));
+function formatClockHm(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function partitionConversationHistory(
+  messages,
+  { maxMain = 14, maxAmbient = 4, currentSource = "app", nowMs = Date.now() } = {}
+) {
+  const valid = (Array.isArray(messages) ? messages : [])
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && String(m.content || "").trim().length > 0);
+
+  const curSrc = String(currentSource || "app").trim().toLowerCase();
+  const mainItems = [];
+  const ambientItems = [];
+
+  for (let i = 0; i < valid.length; i++) {
+    const m = valid[i];
+    const src = String(m.source || "app").trim().toLowerCase();
+    const next = valid[i + 1];
+    const nextSrc = String(next?.source || "app").trim().toLowerCase();
+    const isPairedPopup = m.role === "assistant" && src === "popup" && next && next.role === "user" && nextSrc === "popup";
+
+    let isAmbient = false;
+    let ambientLabel = "";
+    if (m.role === "assistant" && (src === "bubble" || src === "proactive")) {
+      isAmbient = true;
+      ambientLabel = src === "proactive" ? "主动提示" : "气泡提醒";
+    } else if (m.role === "assistant" && src === "popup" && !isPairedPopup) {
+      isAmbient = true;
+      ambientLabel = "弹窗提示";
+    } else if (curSrc !== "scheduler" && src === "scheduler") {
+      isAmbient = true;
+      ambientLabel = "定时提醒";
+    }
+
+    if (isAmbient) {
+      // Skip redundant scheduler trigger header if immediately followed by assistant scheduler reply
+      if (m.role === "user" && src === "scheduler" && next && next.role === "assistant" && nextSrc === "scheduler") {
+        continue;
+      }
+      ambientItems.push({
+        role: m.role,
+        content: String(m.content).trim(),
+        createdAt: Number(m.createdAt) || 0,
+        label: ambientLabel
+      });
+    } else {
+      mainItems.push({
+        role: m.role,
+        content: String(m.content),
+        createdAt: Number(m.createdAt) || 0
+      });
+    }
+  }
+
+  const keptMain = mainItems.slice(-maxMain);
+  const oldestMainCreatedAt = keptMain.reduce((min, m) => (m.createdAt > 0 && (min === 0 || m.createdAt < min) ? m.createdAt : min), 0);
+  const lastMainCreatedAt = keptMain.reduce((max, m) => (m.createdAt > max ? m.createdAt : max), 0);
+
+  const scopedAmbient = oldestMainCreatedAt > 0
+    ? ambientItems.filter((a) => a.createdAt <= 0 || a.createdAt >= oldestMainCreatedAt)
+    : ambientItems;
+  const keptAmbient = (scopedAmbient.length > 0 ? scopedAmbient : ambientItems).slice(-maxAmbient);
+  const ambientNotes = keptAmbient.map((a) => {
+    const hm = formatClockHm(a.createdAt > 0 ? a.createdAt : nowMs);
+    const prefix = hm ? `[${hm} ${a.label}]` : `[${a.label}]`;
+    const snippet = a.content.replace(/\s+/g, " ").trim().slice(0, 160);
+    return `- ${prefix} ${snippet}`;
+  });
+
+  return {
+    mainMsgs: keptMain.map((m) => ({ role: m.role, content: m.content })),
+    ambientNotes,
+    lastMainCreatedAt
+  };
 }
 
 export function buildTurnMessages({
@@ -38,7 +111,13 @@ export function buildTurnMessages({
     ? String(workspace.worldBook)
     : null;
 
-  const recentSnippet = compactMessages(session?.messages, 4).map((m) => m.content).join(" ");
+  const { mainMsgs: historyMsgs, ambientNotes, lastMainCreatedAt } = partitionConversationHistory(session?.messages, {
+    maxMain: 14,
+    maxAmbient: 4,
+    currentSource: source,
+    nowMs
+  });
+  const recentSnippet = historyMsgs.slice(-4).map((m) => m.content).join(" ");
   const matchedWorldBook = personaEngine.matchWorldBook(`${userInput}\n${recentSnippet}`, effectiveWorldBookOverride);
 
   const memoryRecall = memoryEngine.recall({
@@ -102,7 +181,9 @@ export function buildTurnMessages({
   // 6. Active Workspace & Channel Context
   const channelGuide = source === "floating"
     ? "当前交互来自手机悬浮窗：请优先围绕用户正在看的前台应用原位协助。当用户说「帮我接管这个对话 / 当前聊天 / 这个界面」时，直接调用 jarvis_virtual_screen(action=\"takeover_current\", goal=...) 自动识别当前屏幕上的 QQ/微信/TIM/小红书/任意应用会话并接管，不要反问应用名或会话名；当用户说「停止接管」时调用 jarvis_virtual_screen(action=\"stop_takeover\")。WebView 页面缺少无障碍文字时优先调用 jarvis_ocr_read 获取坐标文字。"
-    : `当前交互渠道：${source}。当用户要求接管当前手机正在打开的对话或页面时，也可直接调用 jarvis_virtual_screen(action=\"takeover_current\", goal=...)。`;
+    : (source === "scheduler"
+      ? "当前为定时提醒触发：请先看清上方正在进行的对话与未完剧情，严禁像冰冷闹钟一样生硬切断前文氛围；请顺着当前话题/情景语气自然插话提醒，并在提醒后留好话头方便继续刚才的剧情。"
+      : `当前交互渠道：${source}。当用户要求接管当前手机正在打开的对话或页面时，也可直接调用 jarvis_virtual_screen(action=\"takeover_current\", goal=...)。`);
   systemParts.push([
     "【工作区与行动指引】",
     workspaceSummary || `当前工作区：${session?.workspace || "默认工作区"}`,
@@ -115,7 +196,26 @@ export function buildTurnMessages({
     systemParts.push(`【较早对话摘要（仅事实与未完成事项参考）】\n${session.rollingSummary}`);
   }
 
-  const historyMsgs = compactMessages(session?.messages, 14);
+  // 7b. Interleaved Ambient / Time Side-Channel Notes (separated from main dialogue thread)
+  if (ambientNotes.length > 0) {
+    systemParts.push([
+      "【期间穿插的轻量提醒/时间提示（侧边记录，非主线剧情打断）】",
+      ...ambientNotes,
+      "前后衔接准则：以上只是主线对话之外顺手发过的轻量提醒或气泡。",
+      "1) 若用户正在接着之前的对话或情景剧情往下说，必须无缝承接上方未完的主线剧情，不要被上面的时间/提醒记录带偏，也不要生硬重复报时；",
+      "2) 若用户主动提到了上面的时间提示/气泡，则自然顺着回应，并巧妙把话题衔接回前文剧情或当下关系，保持前后连贯。"
+    ].join("\n"));
+  }
+
+  const elapsedMainMs = lastMainCreatedAt > 0 ? Math.max(0, nowMs - lastMainCreatedAt) : 0;
+  if (elapsedMainMs >= 2 * 3600_000) {
+    const hours = Math.round(elapsedMainMs / 3600_000);
+    const gapLabel = hours >= 48 ? `约 ${Math.round(hours / 24)} 天` : `约 ${hours} 小时`;
+    systemParts.push(
+      `时间流逝参考：距离上一段主线对话已过去${gapLabel}。若用户直接续演前文剧情请无缝顺接、不要突兀报时打断；仅在语境自然契合或用户提及当下近况时轻描淡写呼应时间流逝。`
+    );
+  }
+
   const trimmedInput = String(userInput || "").trim();
   const lastHist = historyMsgs[historyMsgs.length - 1];
   const needAppendInput = trimmedInput && !(lastHist && lastHist.role === "user" && lastHist.content === trimmedInput);

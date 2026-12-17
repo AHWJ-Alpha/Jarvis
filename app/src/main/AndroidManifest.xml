@@ -41,6 +41,7 @@
         android:theme="@style/Theme.Jarvis">
         <!-- adjustResize：软键盘弹起时由系统缩小窗口，Compose 侧不再重复计算键盘 inset。 -->
         <activity android:name=".MainActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

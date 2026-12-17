@@ -25,6 +25,11 @@ class OpenClawProcessManager private constructor(private val context: Context) {
     private val mutex = Mutex()
     @Volatile private var process: Process? = null
     @Volatile private var lastHealthyAtMs: Long = 0L
+    @Volatile private var lastActivityAtMs: Long = 0L
+    @Volatile private var lastLaunchedAtMs: Long = 0L
+    @Volatile private var lastRecycledAtMs: Long = 0L
+    @Volatile var sleepingByGovernor: Boolean = false
+        private set
     @Volatile var lastStartElapsedMs: Long = 0L
         private set
     @Volatile var lastCleanedLocks: Int = 0
@@ -34,6 +39,7 @@ class OpenClawProcessManager private constructor(private val context: Context) {
 
     suspend fun start(): RuntimeLaunchResult = mutex.withLock { withContext(Dispatchers.IO) {
         val bootStart = System.currentTimeMillis()
+        sleepingByGovernor = false
         BootstrapController(context).bootstrap()
         if (!File(runtime, "node").isFile || !File(runtime, "openclaw.mjs").isFile) {
             return@withContext RuntimeLaunchResult(false, RuntimeMode.EMBEDDED, "内置运行时文件不完整；请使用运行时修复")
@@ -49,7 +55,12 @@ class OpenClawProcessManager private constructor(private val context: Context) {
             null
         }
         fun notice(base: String): String = listOfNotNull(base, warning, visionNote).joinToString("；")
-        if (!changed && healthy()) {
+        val withinBootGrace = process?.isAlive == true && lastLaunchedAtMs > 0L && (System.currentTimeMillis() - lastLaunchedAtMs) < 90_000L
+        if (!changed && (isHealthyCached(20_000L) || healthy(timeoutMs = 2_500) || withinBootGrace)) {
+            if (withinBootGrace && !isHealthyCached(5_000L)) {
+                healthy(timeoutMs = 3_000)
+            }
+            markActivity()
             val msg = if (process?.isAlive == true) "OpenClaw Gateway 已就绪" else "OpenClaw Gateway 已就绪（守护进程托管）"
             lastStatusMessage = notice(msg)
             return@withContext RuntimeLaunchResult(true, RuntimeMode.EMBEDDED, lastStatusMessage)
@@ -88,19 +99,23 @@ class OpenClawProcessManager private constructor(private val context: Context) {
         env["OPENCLAW_NO_AUTO_UPDATE"] = "1"
         env["JARVIS_NODE_PATH"] = File(runtime, "node").absolutePath
         env["JARVIS_ANDROID_COMPAT"] = File(runtime, "android-compat.mjs").absolutePath
-        env["NODE_OPTIONS"] = "--max-old-space-size=384 --max-semi-space-size=8 --import=${env["JARVIS_ANDROID_COMPAT"]}"
+        env["NODE_OPTIONS"] = "--max-old-space-size=512 --max-semi-space-size=8 --import=${env["JARVIS_ANDROID_COMPAT"]}"
         env["UV_THREADPOOL_SIZE"] = "2"
         env["OPENSSL_CONF"] = File(runtime, "etc/tls/openssl.cnf").absolutePath
         env["SSL_CERT_FILE"] = File(runtime, "etc/tls/cert.pem").absolutePath
         env["JARVIS_BRIDGE_URL"] = "http://127.0.0.1:18791"
         env["JARVIS_BRIDGE_TOKEN"] = BootstrapController(context).bridgeToken()
+        env["JARVIS_DAEMON_URL"] = "http://127.0.0.1:${JarvisDaemonProcessManager.PORT}"
+        env["JARVIS_DAEMON_TOKEN"] = BootstrapController(context).daemonToken()
         val launched = runCatching { builder.start() }.getOrElse {
             return@withContext RuntimeLaunchResult(false, RuntimeMode.EMBEDDED, "内置 Gateway 启动失败：${it.message}")
         }
         process = launched
+        lastLaunchedAtMs = System.currentTimeMillis()
         repeat(90) {
             if (healthy()) {
                 lastHealthyAtMs = System.currentTimeMillis()
+                lastActivityAtMs = lastHealthyAtMs
                 lastStartElapsedMs = System.currentTimeMillis() - bootStart
                 lastStatusMessage = notice("OpenClaw Gateway 已就绪$cleanNote（${lastStartElapsedMs / 1000.0}s）")
                 return@withContext RuntimeLaunchResult(true, RuntimeMode.EMBEDDED, lastStatusMessage)
@@ -160,10 +175,57 @@ class OpenClawProcessManager private constructor(private val context: Context) {
     fun isRunning(): Boolean = process?.isAlive == true && healthy()
     fun token(): String = config.token()
 
-    private fun healthy(): Boolean = runCatching {
+    fun markActivity(nowMs: Long = System.currentTimeMillis()) {
+        lastActivityAtMs = nowMs
+    }
+
+    fun currentProcessRssMb(): Long {
+        val pid = resolveProcessPid(process, "openclaw.mjs") ?: return -1L
+        val statusText = runCatching { File("/proc/$pid/status").readText() }.getOrNull() ?: return -1L
+        val kb = parseVmRssKbFromProcStatus(statusText)
+        return if (kb >= 0L) kb / 1024L else -1L
+    }
+
+    /**
+     * 按内存水位与空闲时长自适应降载：
+     * - 正在处理任务时不打断；
+     * - 亮屏空闲 >= 12 分钟或息屏空闲 >= 3 分钟自动让 OpenClaw 休眠（释放 ~600–900 MB，Daemon native_loop 自动无缝接管）；
+     * - 仅在冷启动稳定且距上次回收 >= 15 分钟后，若 RSS 仍异常突破 1150 MB 才平滑重启防内存泄漏。
+     */
+    suspend fun trimOrSleepIfNeeded(
+        screenOn: Boolean,
+        hasActiveWork: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val proc = process
+        if (proc == null || !proc.isAlive) return "not_running"
+        if (hasActiveWork) {
+            lastActivityAtMs = nowMs
+            return "active"
+        }
+        val baseTs = if (lastActivityAtMs > 0L) lastActivityAtMs else nowMs
+        val idleMs = (nowMs - baseTs).coerceAtLeast(0L)
+        val sinceRecycleMs = if (lastRecycledAtMs > 0L) (nowMs - lastRecycledAtMs).coerceAtLeast(0L) else Long.MAX_VALUE
+        val rssMb = currentProcessRssMb()
+        return when (decideMemoryAction(rssMb, idleMs, screenOn, hasActiveWork = false, sinceLastRecycleMs = sinceRecycleMs)) {
+            MemoryAction.IDLE_SLEEP -> {
+                sleepingByGovernor = true
+                stop()
+                "idle_sleep(rss=${rssMb}MB,idle=${idleMs / 1000}s)"
+            }
+            MemoryAction.RECYCLE_RESTART -> {
+                lastRecycledAtMs = nowMs
+                selfHealRestart()
+                "recycled(rss=${rssMb}MB)"
+            }
+            MemoryAction.KEEP -> "keep(rss=${rssMb}MB)"
+        }
+    }
+
+    private fun healthy(timeoutMs: Int = 2_000): Boolean = runCatching {
         val connection = URL("http://127.0.0.1:18789/v1/models").openConnection() as HttpURLConnection
-        connection.connectTimeout = 1000
-        connection.readTimeout = 1000
+        connection.connectTimeout = timeoutMs
+        connection.readTimeout = timeoutMs
         connection.setRequestProperty("Authorization", "Bearer ${config.token()}")
         val ok = connection.responseCode == 200
         connection.disconnect()
@@ -174,14 +236,69 @@ class OpenClawProcessManager private constructor(private val context: Context) {
     private fun stopProcess() {
         val current = process ?: return
         current.destroy()
-        if (!current.waitFor(1500, TimeUnit.MILLISECONDS)) current.destroyForcibly()
+        if (!current.waitFor(3500, TimeUnit.MILLISECONDS)) {
+            current.destroyForcibly()
+            current.waitFor(2000, TimeUnit.MILLISECONDS)
+        }
         process = null
+        lastHealthyAtMs = 0L
     }
+
+    internal enum class MemoryAction { KEEP, RECYCLE_RESTART, IDLE_SLEEP }
 
     companion object {
         @Volatile private var instance: OpenClawProcessManager? = null
         fun get(context: Context): OpenClawProcessManager = instance ?: synchronized(this) {
             instance ?: OpenClawProcessManager(context.applicationContext).also { instance = it }
+        }
+
+        internal fun parseVmRssKbFromProcStatus(statusText: String): Long {
+            val m = Regex("VmRSS:\\s*(\\d+)\\s*kB", RegexOption.IGNORE_CASE).find(statusText) ?: return -1L
+            return m.groupValues[1].toLongOrNull() ?: -1L
+        }
+
+        internal fun decideMemoryAction(
+            rssMb: Long,
+            idleMs: Long,
+            screenOn: Boolean,
+            hasActiveWork: Boolean,
+            rssLimitMb: Long = 1150L,
+            idleSleepScreenOnMs: Long = 12 * 60_000L,
+            idleSleepScreenOffMs: Long = 3 * 60_000L,
+            minIdleForRecycleMs: Long = 3 * 60_000L,
+            sinceLastRecycleMs: Long = Long.MAX_VALUE,
+            recycleCooldownMs: Long = 15 * 60_000L
+        ): MemoryAction {
+            if (hasActiveWork) return MemoryAction.KEEP
+            val sleepCutoff = if (screenOn) idleSleepScreenOnMs else idleSleepScreenOffMs
+            if (idleMs >= sleepCutoff) return MemoryAction.IDLE_SLEEP
+            if (rssMb >= rssLimitMb && idleMs >= minIdleForRecycleMs && sinceLastRecycleMs >= recycleCooldownMs) {
+                return MemoryAction.RECYCLE_RESTART
+            }
+            return MemoryAction.KEEP
+        }
+
+        internal fun resolveProcessPid(proc: Process?, cmdlineNeedle: String): Long? {
+            if (proc != null) {
+                runCatching {
+                    val m = proc.javaClass.getMethod("pid")
+                    (m.invoke(proc) as? Number)?.toLong()?.takeIf { it > 0L }
+                }.getOrNull()?.let { return it }
+                runCatching {
+                    val f = proc.javaClass.getDeclaredField("pid").apply { isAccessible = true }
+                    (f.get(proc) as? Number)?.toLong()?.takeIf { it > 0L }
+                }.getOrNull()?.let { return it }
+            }
+            if (cmdlineNeedle.isBlank()) return null
+            return runCatching {
+                File("/proc").listFiles { d -> d.isDirectory && d.name.all { it.isDigit() } }?.forEach { dir ->
+                    val cmd = runCatching { File(dir, "cmdline").readText() }.getOrDefault("")
+                    if (cmd.contains(cmdlineNeedle)) {
+                        return@runCatching dir.name.toLongOrNull()
+                    }
+                }
+                null
+            }.getOrNull()
         }
 
         /**

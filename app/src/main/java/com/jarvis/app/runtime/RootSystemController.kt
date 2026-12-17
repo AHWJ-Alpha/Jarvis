@@ -339,41 +339,13 @@ object RootSystemController {
             </config>
         """.trimIndent() + "\n"
 
-        val serviceSh = """
-            #!/system/bin/sh
-            MODDIR=${'$'}{0%/*}
-            while [ "${'$'}(getprop sys.boot_completed)" != "1" ]; do
-                sleep 3
-            done
-            sleep 5
-
-            heal_jarvis_for_user() {
-                U="${'$'}1"
-                pm path --user "${'$'}U" $pkg >/dev/null 2>&1 || return 0
-                dumpsys deviceidle whitelist +$pkg >/dev/null 2>&1 || true
-                appops set --user "${'$'}U" $pkg SYSTEM_ALERT_WINDOW allow 2>/dev/null || true
-                appops set --user "${'$'}U" $pkg PROJECT_MEDIA allow 2>/dev/null || true
-                appops set --user "${'$'}U" $pkg RUN_IN_BACKGROUND allow 2>/dev/null || true
-                appops set --user "${'$'}U" $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true
-                am set-standby-bucket --user "${'$'}U" $pkg active 2>/dev/null || true
-
-                cur_a11y=${'$'}(settings --user "${'$'}U" get secure enabled_accessibility_services 2>/dev/null)
-                if [ "${'$'}cur_a11y" = "null" ] || [ -z "${'$'}cur_a11y" ]; then
-                    settings --user "${'$'}U" put secure enabled_accessibility_services '$a11yComp'
-                elif ! echo "${'$'}cur_a11y" | grep -q '$a11yComp'; then
-                    settings --user "${'$'}U" put secure enabled_accessibility_services "${'$'}{cur_a11y}:$a11yComp"
-                fi
-                settings --user "${'$'}U" put secure accessibility_enabled 1
-                cmd notification allow_listener '$notifComp' "${'$'}U" 2>/dev/null || true
-                am start-foreground-service --user "${'$'}U" -n '$bridgeComp' >/dev/null 2>&1 || true
-            }
-
-            while true; do
-                heal_jarvis_for_user 0
-                heal_jarvis_for_user $userId
-                sleep 45
-            done
-        """.trimIndent() + "\n"
+        val serviceSh = buildWatchdogServiceScript(
+            pkg = pkg,
+            a11yComp = a11yComp,
+            notifComp = notifComp,
+            bridgeComp = bridgeComp,
+            userId = userId
+        )
 
         val zipFile = File(context.filesDir, "jarvis/$MODULE_ID.zip")
         runCatching {
@@ -435,4 +407,73 @@ object RootSystemController {
 
     private fun isFullRoot(context: Context): Boolean =
         context.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1) == 2
+
+    /**
+     * 生成低开销 Root 看门狗脚本：
+     * 1. 开机一次性授予白名单、AppOps 与温和 VM/zRAM 参数（swappiness=60, vfs_cache_pressure=80）；
+     * 2. 巡检间隔 180s，且仅在无障碍被系统关闭或 :daemon 进程实际退出时才唤醒 Binder/AMS，杜绝高频轮询空耗 CPU。
+     */
+    internal fun buildWatchdogServiceScript(
+        pkg: String,
+        a11yComp: String,
+        notifComp: String,
+        bridgeComp: String,
+        userId: Int
+    ): String {
+        val secondaryUserLine = if (userId != 0) "grant_once_for_user $userId" else ""
+        val secondaryHealLine = if (userId != 0) "heal_light_for_user $userId" else ""
+        return """
+            #!/system/bin/sh
+            MODDIR=${'$'}{0%/*}
+            while [ "${'$'}(getprop sys.boot_completed)" != "1" ]; do
+                sleep 3
+            done
+            sleep 6
+
+            apply_vm_tuning() {
+                echo 60 > /proc/sys/vm/swappiness 2>/dev/null || true
+                echo 80 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null || true
+                echo 15 > /proc/sys/vm/dirty_ratio 2>/dev/null || true
+                echo 5 > /proc/sys/vm/dirty_background_ratio 2>/dev/null || true
+                echo 0 > /proc/sys/vm/page-cluster 2>/dev/null || true
+            }
+
+            grant_once_for_user() {
+                U="${'$'}1"
+                pm path --user "${'$'}U" $pkg >/dev/null 2>&1 || return 0
+                dumpsys deviceidle whitelist +$pkg >/dev/null 2>&1 || true
+                appops set --user "${'$'}U" $pkg SYSTEM_ALERT_WINDOW allow 2>/dev/null || true
+                appops set --user "${'$'}U" $pkg PROJECT_MEDIA allow 2>/dev/null || true
+                appops set --user "${'$'}U" $pkg RUN_IN_BACKGROUND allow 2>/dev/null || true
+                appops set --user "${'$'}U" $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true
+                am set-standby-bucket --user "${'$'}U" $pkg active 2>/dev/null || true
+                cmd notification allow_listener '$notifComp' "${'$'}U" 2>/dev/null || true
+            }
+
+            heal_light_for_user() {
+                U="${'$'}1"
+                cur_a11y=${'$'}(settings --user "${'$'}U" get secure enabled_accessibility_services 2>/dev/null)
+                if [ "${'$'}cur_a11y" = "null" ] || [ -z "${'$'}cur_a11y" ]; then
+                    settings --user "${'$'}U" put secure enabled_accessibility_services '$a11yComp'
+                    settings --user "${'$'}U" put secure accessibility_enabled 1
+                elif ! echo "${'$'}cur_a11y" | grep -q '$a11yComp'; then
+                    settings --user "${'$'}U" put secure enabled_accessibility_services "${'$'}{cur_a11y}:$a11yComp"
+                    settings --user "${'$'}U" put secure accessibility_enabled 1
+                fi
+                if ! pidof "${pkg}:daemon" >/dev/null 2>&1; then
+                    am start-foreground-service --user "${'$'}U" -n '$bridgeComp' >/dev/null 2>&1 || true
+                fi
+            }
+
+            apply_vm_tuning
+            grant_once_for_user 0
+            $secondaryUserLine
+
+            while true; do
+                heal_light_for_user 0
+                $secondaryHealLine
+                sleep 180
+            done
+        """.trimIndent() + "\n"
+    }
 }

@@ -4,10 +4,8 @@ import { renderMarkdown } from "../markdown.mjs";
 import {
   abortSessionRun,
   cancelBrowserVoiceCapture,
-  compactSessionNow,
   createNewSession,
   deleteSessionById,
-  dismissDriftAlert,
   refreshSystemAndSettings,
   selectSession,
   sendChatMessage,
@@ -20,10 +18,10 @@ import {
 } from "../store.mjs";
 
 const HERO_PROMPTS = [
-  "现在几点、电量多少，顺便轻轻震动一下喵",
+  "现在几点、电量还剩多少",
   "看看我现在屏幕上有什么内容",
-  "查一下今天的记忆状态与检查点",
-  "陪我聊两句，今天有点累了"
+  "陪我聊两句，今天有点累了",
+  "帮我上网查查今天有什么新鲜事"
 ];
 
 function PlusIcon() {
@@ -54,10 +52,9 @@ function formatDurationMs(ms) {
 }
 
 const SOURCE_LABELS = {
-  app: "应用",
   floating: "悬浮窗",
   popup: "弹窗",
-  jealousy: "吃醋弹窗",
+  jealousy: "主动互动",
   proactive: "主动互动",
   bubble: "气泡",
   web: "网页",
@@ -66,15 +63,33 @@ const SOURCE_LABELS = {
 
 function formatSourceLabel(src) {
   const key = String(src || "").trim().toLowerCase();
-  return SOURCE_LABELS[key] || (src ? String(src) : "应用");
+  if (!key || key === "app") return "";
+  return SOURCE_LABELS[key] || String(src);
+}
+
+function formatShortTime(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function isAmbientInterlude(m, idx, list) {
+  if (!m || m.role !== "assistant" || m.status === "streaming") return false;
+  const src = String(m.source || "app").trim().toLowerCase();
+  if (src === "bubble" || src === "proactive") return true;
+  if (src === "popup") {
+    const next = Array.isArray(list) ? list[idx + 1] : null;
+    const nextSrc = String(next?.source || "").trim().toLowerCase();
+    if (!(next && next.role === "user" && nextSrc === "popup")) return true;
+  }
+  return false;
 }
 
 export function ChatView({ state }) {
   const [input, setInput] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
-  const [wsFilter, setWsFilter] = useState("*");
-  const [showArchived, setShowArchived] = useState(false);
   const msgEndRef = useRef(null);
   const voiceCtxRef = useRef({ sessionId: "", isRunning: false, autoSend: false });
   const holdVoiceRef = useRef({ pressed: false, timer: null, held: false, suppressClickUntil: 0 });
@@ -84,10 +99,10 @@ export function ChatView({ state }) {
   const messages = state.messagesBySession[state.activeSessionId] || [];
   const rollingSummary = state.rollingSummaryBySession[state.activeSessionId] || "";
   const isRunning = Boolean(state.runningSessions[state.activeSessionId]);
-  const drift = state.driftAlerts[state.activeSessionId] || null;
   const autoSpeak = Boolean(state.settings?.voiceAutoSpeak);
   const voiceRec = state.voiceRecording || { state: "idle", level: 0, durationMs: 0 };
   const ttsState = state.ttsState || { state: "idle", messageId: "" };
+  const companionName = state.personaCore?.name || "Jarvis";
 
   voiceCtxRef.current = {
     sessionId: state.activeSessionId,
@@ -95,11 +110,7 @@ export function ChatView({ state }) {
     autoSend: Boolean(state.settings?.voiceAutoSend)
   };
 
-  const visibleSessions = state.sessions.filter((s) => {
-    if (!showArchived && s.archivedAt) return false;
-    if (wsFilter !== "*" && s.workspace !== wsFilter) return false;
-    return true;
-  });
+  const visibleSessions = state.sessions.filter((s) => !s.archivedAt);
 
   useEffect(() => {
     msgEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -150,27 +161,23 @@ export function ChatView({ state }) {
   }
 
   async function onCreateSession() {
-    const title = prompt("新会话名称", "新对话");
+    const title = prompt("新对话名称", "新对话");
     if (title === null) return;
     await createNewSession({
       title: title.trim() || "新对话",
-      workspace: wsFilter === "*" ? (activeSession?.workspace || "默认工作区") : wsFilter
+      workspace: activeSession?.workspace || "默认工作区"
     });
     setDrawerOpen(false);
+    setActionsOpen(false);
   }
 
   async function onRenameActive() {
     if (!activeSession) return;
-    const title = prompt("重命名当前会话", activeSession.title);
+    const title = prompt("重命名当前对话", activeSession.title);
     if (title && title.trim()) {
       await updateSessionMeta(activeSession.id, { title: title.trim() });
     }
-  }
-
-  async function onMoveWorkspace(wsName) {
-    if (!activeSession || !wsName) return;
-    await updateSessionMeta(activeSession.id, { workspace: wsName });
-    showToast(`已搬家到「${wsName}」`);
+    setActionsOpen(false);
   }
 
   function emitFocus(focused) {
@@ -285,38 +292,22 @@ export function ChatView({ state }) {
 
       <aside class="session-panel ${drawerOpen ? "open" : ""}">
         <div class="row">
-          <strong style="font-size:14px;">会话列表</strong>
+          <strong style="font-size:14px;">最近对话</strong>
           <span class="spacer"></span>
           <button class="btn sm primary" onClick=${onCreateSession}>+ 新建</button>
           <button class="btn sm" onClick=${() => setDrawerOpen(false)} style="display:${drawerOpen ? "inline-flex" : "none"};">✕</button>
         </div>
-
-        <select class="select" value=${wsFilter} onChange=${(e) => setWsFilter(e.target.value)}>
-          <option value="*">全部工作区</option>
-          ${state.workspaces.filter((w) => !w.archived).map((w) => html`
-            <option key=${w.name} value=${w.name}>${w.name}</option>
-          `)}
-        </select>
-
-        <label class="row muted" style="cursor:pointer;">
-          <input type="checkbox" checked=${showArchived} onChange=${(e) => setShowArchived(e.target.checked)} />
-          <span>显示已归档</span>
-        </label>
 
         <div style="display:flex;flex-direction:column;gap:4px;">
           ${visibleSessions.map((s) => html`
             <div
               key=${s.id}
               class="session-item ${s.id === state.activeSessionId ? "active" : ""}"
-              onClick=${() => { selectSession(s.id); setDrawerOpen(false); }}
+              onClick=${() => { selectSession(s.id); setDrawerOpen(false); setActionsOpen(false); }}
             >
               <div class="row" style="justify-content:space-between;flex-wrap:nowrap;">
                 <span style="font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.title}</span>
-                ${s.archivedAt ? html`<span class="chip">归档</span>` : null}
-              </div>
-              <div class="row muted" style="justify-content:space-between;font-size:11px;">
-                <span>${s.workspace}</span>
-                <span>${s.messageCount || 0} 条</span>
+                <span class="muted" style="font-size:11px;flex-shrink:0;">${s.messageCount || 0} 条</span>
               </div>
             </div>
           `)}
@@ -326,12 +317,11 @@ export function ChatView({ state }) {
       <section class="chat-main">
         <div class="chat-header-wrap">
           <div class="chat-header">
-            <button class="btn sm" onClick=${() => setDrawerOpen((v) => !v)}>会话</button>
+            <button class="btn sm session-toggle-btn" onClick=${() => setDrawerOpen((v) => !v)}>会话</button>
             <div style="min-width:0;flex:1;display:flex;align-items:center;gap:6px;">
               <span style="font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                ${activeSession ? activeSession.title : "暂无会话"}
+                ${activeSession ? activeSession.title : "新对话"}
               </span>
-              <span class="chip accent">${activeSession?.workspace || "默认工作区"}</span>
             </div>
             <button
               type="button"
@@ -358,27 +348,20 @@ export function ChatView({ state }) {
                 type="button"
                 class="btn sm icon-pill ${actionsOpen ? "primary" : ""}"
                 onClick=${() => setActionsOpen((v) => !v)}
-                title="会话操作"
+                title="对话操作"
               >⋯</button>
             ` : null}
           </div>
 
           ${actionsOpen && activeSession ? html`
             <div class="chat-header-actions">
-              <select
-                class="select"
-                style="flex:1 1 120px;width:auto;padding:5px 8px;font-size:12px;"
-                value=${activeSession.workspace}
-                onChange=${(e) => onMoveWorkspace(e.target.value)}
-                title="切换所属工作区"
-              >
-                ${state.workspaces.filter((w) => !w.archived).map((w) => html`
-                  <option key=${w.name} value=${w.name}>${w.name}</option>
-                `)}
-              </select>
               <button class="btn sm" onClick=${onRenameActive}>改名</button>
-              <button class="btn sm" onClick=${() => compactSessionNow(activeSession.id)} title="先存检查点再折叠历史">压缩</button>
-              <button class="btn sm danger" onClick=${() => { if (confirm("确定删除该会话？")) deleteSessionById(activeSession.id); }}>删除</button>
+              <button class="btn sm danger" onClick=${() => {
+                if (confirm("确定删除该对话？")) {
+                  setActionsOpen(false);
+                  deleteSessionById(activeSession.id);
+                }
+              }}>删除</button>
             </div>
           ` : null}
         </div>
@@ -386,25 +369,18 @@ export function ChatView({ state }) {
         <div class="chat-messages">
           ${rollingSummary ? html`
             <details class="trace-box">
-              <summary>较早对话滚动摘要（不含 L0 人格）</summary>
+              <summary>更早的对话摘要</summary>
               <div class="muted" style="margin-top:6px;white-space:pre-wrap;">${rollingSummary}</div>
             </details>
-          ` : null}
-
-          ${drift ? html`
-            <div class="banner warn">
-              <span>⚠ 人格漂移监测 (${drift.severity})：${drift.issues?.[0]?.description || "检测到客服腔波动"}，已挂载下轮纠偏（L0 核心未变）。</span>
-              <button class="btn sm" onClick=${() => dismissDriftAlert(state.activeSessionId)}>知道了</button>
-            </div>
           ` : null}
 
           ${messages.length === 0 ? html`
             <div class="xiaoai-hero">
               <div class="xiaoai-orb-ring">
-                <img src="/assets/avatar.webp" alt="Jarvis" />
+                <img src="/assets/avatar.webp" alt=${companionName} />
               </div>
-              <div style="font-size:18px;font-weight:700;">Hi，我在听喵</div>
-              <div class="muted">由 :18790 守护进程流式托管，切后台或杀掉界面也能通过 SSE 实时续接</div>
+              <div style="font-size:18px;font-weight:700;">Hi，我是 ${companionName}</div>
+              <div class="muted">发消息或按住右下角麦克风说话，随时陪你聊天或帮忙处理手机上的事</div>
               <div class="hero-suggestions">
                 ${HERO_PROMPTS.map((p) => html`
                   <button
@@ -418,77 +394,95 @@ export function ChatView({ state }) {
             </div>
           ` : null}
 
-          ${messages.map((m) => html`
-            <div key=${m.id} class="msg ${m.role}">
-              ${m.role === "assistant" ? html`
-                <div class="msg-assistant-row">
-                  <img class="msg-avatar" src="/assets/avatar.webp" alt="Jarvis" />
-                  <div class="msg-stack">
-                    ${m.thinking ? html`
-                      <details class="trace-box">
-                        <summary>思考轨迹</summary>
-                        <div class="muted" style="margin-top:6px;white-space:pre-wrap;">${m.thinking}</div>
-                      </details>
-                    ` : null}
-                    ${Array.isArray(m.toolCalls) && m.toolCalls.length > 0 ? html`
-                      <details class="trace-box">
-                        <summary>技能执行步骤（${m.toolCalls.length}）</summary>
-                        <div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">
-                          ${m.toolCalls.map((tc) => html`
-                            <div key=${tc.id} style="font-size:11.5px;">
-                              <span class="chip ${tc.ok === false ? "rose" : (tc.ok === true ? "green" : "amber")}">
-                                ${tc.ok === null ? "执行中" : (tc.ok ? "完成" : "异常")}
-                              </span>
-                              <strong style="margin-left:6px;">${tc.name}</strong>
-                              <span class="muted" style="margin-left:6px;">${JSON.stringify(tc.args || {}).slice(0, 120)}</span>
-                            </div>
-                          `)}
-                        </div>
-                      </details>
-                    ` : null}
-                    <div class="bubble">
-                      ${m.status === "streaming" && !m.content ? html`
-                        <div class="row" style="gap:8px;">
-                          <span class="xiaoai-wave"><span></span><span></span><span></span></span>
-                          <span class="muted">正在组织语言喵...</span>
-                        </div>
-                      ` : html`
-                        <div dangerouslySetInnerHTML=${{ __html: renderMarkdown(m.content || "") }}></div>
-                      `}
-                    </div>
-                    <div class="row muted" style="font-size:11px;justify-content:flex-start;">
-                      <span>${formatSourceLabel(m.source)}</span>
-                      ${m.status === "streaming" ? html`<span class="chip accent">流式生成</span>` : null}
-                      ${m.status === "aborted" ? html`<span class="chip amber">已中止</span>` : null}
-                      ${m.status === "error" ? html`<span class="chip rose">异常</span>` : null}
-                      ${m.content && m.status !== "streaming" ? (() => {
-                        const isThisTts = ttsState.state !== "idle" && ttsState.messageId === m.id;
-                        const label = isThisTts ? (ttsState.state === "loading" ? "合成中" : "停止") : "朗读";
-                        return html`
-                          <button
-                            type="button"
-                            class="msg-speak-btn ${isThisTts ? "active" : ""}"
-                            onClick=${() => (isThisTts ? stopSpeakingNow() : speakMessage(m.content, m.id))}
-                            title=${isThisTts ? "停止语音播报" : "朗读这条回复"}
-                          >
-                            ${isThisTts ? html`<${StopIcon} />` : html`<${SpeakerIcon} />`}
-                            <span>${label}</span>
-                          </button>
-                        `;
-                      })() : null}
+          ${messages.map((m, idx) => {
+            if (isAmbientInterlude(m, idx, messages)) {
+              const src = String(m.source || "").trim().toLowerCase();
+              const shortTime = formatShortTime(m.createdAt);
+              const badge = src === "proactive" ? "主动轻提示" : (src === "popup" ? "弹窗轻提示" : "气泡顺带提醒");
+              return html`
+                <div key=${m.id} class="msg ambient-note">
+                  <div class="ambient-note-head">
+                    <span>${badge}${shortTime ? ` · ${shortTime}` : ""}</span>
+                  </div>
+                  <div class="ambient-note-body">${m.content}</div>
+                </div>
+              `;
+            }
+            const sourceLabel = formatSourceLabel(m.source);
+            return html`
+              <div key=${m.id} class="msg ${m.role}">
+                ${m.role === "assistant" ? html`
+                  <div class="msg-assistant-row">
+                    <img class="msg-avatar" src="/assets/avatar.webp" alt=${companionName} />
+                    <div class="msg-stack">
+                      ${m.thinking ? html`
+                        <details class="trace-box">
+                          <summary>思考轨迹</summary>
+                          <div class="muted" style="margin-top:6px;white-space:pre-wrap;">${m.thinking}</div>
+                        </details>
+                      ` : null}
+                      ${Array.isArray(m.toolCalls) && m.toolCalls.length > 0 ? html`
+                        <details class="trace-box">
+                          <summary>已调用工具（${m.toolCalls.length}）</summary>
+                          <div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">
+                            ${m.toolCalls.map((tc) => html`
+                              <div key=${tc.id} style="font-size:11.5px;">
+                                <span class="chip ${tc.ok === false ? "rose" : (tc.ok === true ? "green" : "amber")}">
+                                  ${tc.ok === null ? "执行中" : (tc.ok ? "完成" : "异常")}
+                                </span>
+                                <strong style="margin-left:6px;">${tc.name === "openclaw_action" ? "OpenClaw 后台执行" : tc.name}</strong>
+                                <span class="muted" style="margin-left:6px;">${JSON.stringify(tc.args || {}).slice(0, 120)}</span>
+                              </div>
+                            `)}
+                          </div>
+                        </details>
+                      ` : null}
+                      <div class="bubble">
+                        ${m.status === "streaming" && !m.content ? html`
+                          <div class="row" style="gap:8px;">
+                            <span class="xiaoai-wave"><span></span><span></span><span></span></span>
+                            <span class="muted">正在组织语言喵...</span>
+                          </div>
+                        ` : html`
+                          <div dangerouslySetInnerHTML=${{ __html: renderMarkdown(m.content || "") }}></div>
+                        `}
+                      </div>
+                      <div class="row muted" style="font-size:11px;justify-content:flex-start;">
+                        ${sourceLabel ? html`<span>${sourceLabel}</span>` : null}
+                        ${m.status === "streaming" ? html`<span class="chip accent">流式生成</span>` : null}
+                        ${m.status === "aborted" ? html`<span class="chip amber">已中止</span>` : null}
+                        ${m.status === "error" ? html`<span class="chip rose">异常</span>` : null}
+                        ${m.content && m.status !== "streaming" ? (() => {
+                          const isThisTts = ttsState.state !== "idle" && ttsState.messageId === m.id;
+                          const label = isThisTts ? (ttsState.state === "loading" ? "合成中" : "停止") : "朗读";
+                          return html`
+                            <button
+                              type="button"
+                              class="msg-speak-btn ${isThisTts ? "active" : ""}"
+                              onClick=${() => (isThisTts ? stopSpeakingNow() : speakMessage(m.content, m.id))}
+                              title=${isThisTts ? "停止语音播报" : "朗读这条回复"}
+                            >
+                              ${isThisTts ? html`<${StopIcon} />` : html`<${SpeakerIcon} />`}
+                              <span>${label}</span>
+                            </button>
+                          `;
+                        })() : null}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ` : html`
-                <div class="bubble">
-                  <div style="white-space:pre-wrap;">${m.content}</div>
-                </div>
-                <div class="row muted" style="font-size:11px;justify-content:flex-end;">
-                  <span>${formatSourceLabel(m.source)}</span>
-                </div>
-              `}
-            </div>
-          `)}
+                ` : html`
+                  <div class="bubble">
+                    <div style="white-space:pre-wrap;">${m.content}</div>
+                  </div>
+                  ${sourceLabel ? html`
+                    <div class="row muted" style="font-size:11px;justify-content:flex-end;">
+                      <span>${sourceLabel}</span>
+                    </div>
+                  ` : null}
+                `}
+              </div>
+            `;
+          })}
           <div ref=${msgEndRef}></div>
         </div>
 
@@ -528,7 +522,7 @@ export function ChatView({ state }) {
             <textarea
               class="textarea"
               rows="1"
-              placeholder=${isRunning ? "执行中：可继续发消息补充或调整，或点右侧停止…" : "说点什么，或交给 Jarvis..."}
+              placeholder=${isRunning ? "执行中：可继续发消息补充或调整，或点右侧停止…" : `和 ${companionName} 说点什么...`}
               value=${input}
               onFocus=${() => emitFocus(true)}
               onBlur=${() => emitFocus(false)}

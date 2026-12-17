@@ -2,7 +2,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildCompactionMessages, buildTurnMessages, heuristicSummarize } from "./context-builder.mjs";
+import { extractAutoMemoryCandidate } from "./memory-engine.mjs";
 import { HARDWARE_TOOL_MAP } from "./bridge-client.mjs";
+import { buildMixedActionMessages, buildMixedChatMessages, classifyAndSplitTurn } from "./turn-router.mjs";
 
 const MAX_TOOL_ROUNDS = 48;
 
@@ -101,59 +103,162 @@ export function createAgentLoop({
     return "";
   }
 
-  async function executeLocalTool(name, args, session) {
-    switch (name) {
+  async function executeLocalTool(name, args = {}, session = null) {
+    const activeSess = session || sessionWorkspace.getSession(sessionWorkspace.getActiveSessionId());
+    try {
+      switch (name) {
       case "jarvis_companion_memory": {
         const action = String(args.action || "recall").toLowerCase();
         if (action === "remember") {
           const card = memoryEngine.remember({
             content: args.content,
             type: args.type || args.category || "fact",
-            workspace: args.workspace || session.workspace || "*",
+            workspace: args.workspace || activeSess.workspace || "*",
             keywords: args.keywords,
             confidence: args.confidence ?? 0.9,
             importance: args.importance ?? 3,
             source: "tool"
           });
+          bus.publish("memory_updated", { memory: card, action: "remember" }, activeSess.id);
           return { ok: true, card };
         }
         if (action === "list") {
-          return { ok: true, cards: memoryEngine.list({ workspace: args.workspace || session.workspace || "*", type: args.type || args.category || null }) };
+          return { ok: true, cards: memoryEngine.list({ workspace: args.workspace || activeSess.workspace || "*", type: args.type || args.category || null, limit: Number(args.limit) || 100 }) };
+        }
+        if (action === "update") {
+          const updated = memoryEngine.update(String(args.id || ""), args);
+          if (updated) bus.publish("memory_updated", { memory: updated, action: "update" }, activeSess.id);
+          return updated ? { ok: true, card: updated } : { ok: false, error: "memory_not_found" };
         }
         if (action === "forget") {
-          return { ok: memoryEngine.forget(String(args.id || "")) };
+          const ok = memoryEngine.forget(String(args.id || ""));
+          if (ok) bus.publish("memory_updated", { id: String(args.id || ""), action: "forget" }, activeSess.id);
+          return { ok };
         }
         const rec = memoryEngine.recall({
           query: String(args.query || ""),
-          workspace: args.workspace || session.workspace || "*",
+          workspace: args.workspace || activeSess.workspace || "*",
           limit: Number(args.limit) || 8
         });
         return { ok: true, cards: rec.cards };
       }
       case "jarvis_workspace": {
         const action = String(args.action || "list").toLowerCase();
-        if (action === "list") {
-          return { ok: true, workspaces: sessionWorkspace.loadWorkspaces() };
+        if (action === "list" || action === "status") {
+          return {
+            ok: true,
+            activeSessionId: activeSess.id,
+            activeWorkspace: activeSess.workspace,
+            workspaces: sessionWorkspace.loadWorkspaces()
+          };
         }
         if (action === "upsert" || action === "create" || action === "update") {
-          const ws = sessionWorkspace.upsertWorkspace({ ...args, createdByAi: true });
+          const baseName = String(args.name || activeSess.workspace || sessionWorkspace.DEFAULT_WORKSPACE).trim();
+          const newName = String(args.newName || "").trim();
+          const targetName = newName && newName !== baseName ? newName : baseName;
+          const ws = sessionWorkspace.upsertWorkspace({ ...args, name: targetName, createdByAi: true });
+          if (newName && newName !== baseName && baseName !== sessionWorkspace.DEFAULT_WORKSPACE) {
+            for (const s of sessionWorkspace.listSessions({ includeArchived: true })) {
+              if (s.workspace === baseName) {
+                sessionWorkspace.updateSession(s.id, { workspace: newName });
+              }
+            }
+            try { sessionWorkspace.deleteWorkspace(baseName); } catch {}
+          }
+          if (args.initialNoteTitle && args.initialNoteContent !== undefined) {
+            const safeNoteName = String(args.initialNoteTitle).replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]/g, "_") + ".md";
+            sessionWorkspace.writeWorkspaceFile(ws.name, safeNoteName, String(args.initialNoteContent));
+          }
+          if (args.switchTo) {
+            sessionWorkspace.updateSession(activeSess.id, { workspace: ws.name });
+          }
+          bus.publish("workspace_updated", { workspace: ws, action }, activeSess.id);
+          return { ok: true, workspace: ws };
+        }
+        if (action === "archive" || action === "unarchive") {
+          const ws = sessionWorkspace.upsertWorkspace({
+            name: args.name || args.workspace || activeSess.workspace,
+            archived: action === "archive"
+          });
+          bus.publish("workspace_updated", { workspace: ws, action }, activeSess.id);
           return { ok: true, workspace: ws };
         }
         if (action === "delete") {
-          return sessionWorkspace.deleteWorkspace(args.name);
+          const delRes = sessionWorkspace.deleteWorkspace(args.name || args.workspace);
+          bus.publish("workspace_updated", { name: args.name || args.workspace, action }, activeSess.id);
+          return delRes;
         }
-        const wsName = args.workspace || args.name || session.workspace;
+        if (action === "switch" || action === "move_conversation") {
+          const targetWs = String(args.targetWorkspace || args.workspace || args.name || "").trim();
+          if (!targetWs) return { ok: false, error: "target_workspace_required" };
+          if (args.createIfMissing !== false) sessionWorkspace.getOrCreateWorkspace(targetWs);
+          const convId = String(args.conversationId || activeSess.id);
+          const updatedSess = sessionWorkspace.updateSession(convId, { workspace: targetWs });
+          if (action === "switch") {
+            sessionWorkspace.setActiveSessionId(updatedSess.id);
+            bus.publish("active_session_changed", { activeSessionId: updatedSess.id, workspace: targetWs }, updatedSess.id);
+          }
+          bus.publish("workspace_updated", { workspace: targetWs, action, sessionId: updatedSess.id }, updatedSess.id);
+          return { ok: true, session: { id: updatedSess.id, title: updatedSess.title, workspace: updatedSess.workspace } };
+        }
+        if (action === "rename_conversation") {
+          const convId = String(args.conversationId || activeSess.id);
+          const title = String(args.title || args.newName || "").trim();
+          if (!title) return { ok: false, error: "title_required" };
+          const updatedSess = sessionWorkspace.updateSession(convId, { title });
+          bus.publish("workspace_updated", { action, sessionId: updatedSess.id, title: updatedSess.title }, updatedSess.id);
+          return { ok: true, session: { id: updatedSess.id, title: updatedSess.title, workspace: updatedSess.workspace } };
+        }
+        if (action === "archive_conversation" || action === "unarchive_conversation") {
+          const convId = String(args.conversationId || activeSess.id);
+          const updatedSess = sessionWorkspace.updateSession(convId, { archived: action === "archive_conversation" });
+          bus.publish("workspace_updated", { action, sessionId: updatedSess.id }, updatedSess.id);
+          return { ok: true, session: { id: updatedSess.id, archivedAt: updatedSess.archivedAt } };
+        }
+        if (action === "delete_conversation") {
+          const convId = String(args.conversationId || activeSess.id);
+          const del = sessionWorkspace.deleteSession(convId);
+          bus.publish("workspace_updated", { action, sessionId: convId }, null);
+          return del;
+        }
+        const resolveFilePath = () => {
+          const direct = args.path ?? args.filePath ?? args.filename ?? args.fileName ?? args.file ?? "";
+          if (String(direct || "").trim()) return String(direct).trim();
+          if (args.workspace || args.room) return String(args.name || args.title || "").trim();
+          return String(args.title || "").trim();
+        };
+        const resolveFileWorkspace = (relPath) => {
+          const explicit = String(args.workspace || args.room || "").trim();
+          if (explicit) return explicit;
+          const candName = String(args.name || "").trim();
+          if (candName && candName !== relPath) return candName;
+          return activeSess.workspace;
+        };
         if (action === "list_files") {
+          const wsName = String(args.workspace || args.room || args.name || activeSess.workspace || "").trim() || activeSess.workspace;
           return { ok: true, files: sessionWorkspace.listWorkspaceFiles(wsName) };
         }
-        if (action === "read_file") {
-          return { ok: true, ...sessionWorkspace.readWorkspaceFile(wsName, args.path) };
-        }
-        if (action === "write_file") {
-          return { ok: true, ...sessionWorkspace.writeWorkspaceFile(wsName, args.path, args.content, { append: Boolean(args.append) }) };
-        }
-        if (action === "delete_file") {
-          return sessionWorkspace.deleteWorkspaceFile(wsName, args.path);
+        if (action === "read_file" || action === "write_file" || action === "delete_file") {
+          const relPath = resolveFilePath();
+          const wsName = resolveFileWorkspace(relPath);
+          if (!relPath) {
+            return { ok: false, error: "path_required", hint: "请提供 path 参数（相对文件名，如 notes/diary.md）及可选的 workspace（房间名）" };
+          }
+          try {
+            if (action === "read_file") {
+              return { ok: true, ...sessionWorkspace.readWorkspaceFile(wsName, relPath) };
+            }
+            if (action === "write_file") {
+              const out = { ok: true, ...sessionWorkspace.writeWorkspaceFile(wsName, relPath, args.content, { append: Boolean(args.append) }) };
+              bus.publish("workspace_updated", { action, workspace: wsName, path: relPath }, activeSess.id);
+              return out;
+            }
+            const out = sessionWorkspace.deleteWorkspaceFile(wsName, relPath);
+            if (out?.ok) bus.publish("workspace_updated", { action, workspace: wsName, path: relPath }, activeSess.id);
+            return out;
+          } catch (err) {
+            return { ok: false, error: err?.message || "workspace_file_error" };
+          }
         }
         return { ok: false, error: `unknown_workspace_action: ${action}` };
       }
@@ -168,10 +273,26 @@ export function createAgentLoop({
           };
         }
         if (action === "update_policy") {
-          return { ok: true, policy: personaEngine.updatePolicy(args.patch || args) };
+          const policy = personaEngine.updatePolicy(args.patch || args);
+          bus.publish("state_updated", { kind: "persona_policy", policy }, null);
+          return { ok: true, policy };
         }
         if (action === "update_state") {
-          return { ok: true, state: stateEngine.updateState(args.patch || args) };
+          const snapshot = stateEngine.updateState(args.patch || args);
+          bus.publish("state_updated", { kind: "character_state", snapshot }, null);
+          return { ok: true, state: snapshot };
+        }
+        if (action === "update_mood") {
+          stateEngine.updateMoodDelta(args.mood || args.patch || args, args.reason || "tool");
+          const snapshot = stateEngine.getSnapshot();
+          bus.publish("state_updated", { kind: "character_state", snapshot }, null);
+          return { ok: true, state: snapshot };
+        }
+        if (action === "update_relationship") {
+          const rel = stateEngine.updateRelationship(args.relationship || args.patch || args);
+          const snapshot = stateEngine.getSnapshot();
+          bus.publish("state_updated", { kind: "character_state", snapshot }, null);
+          return { ok: true, relationship: rel, state: snapshot };
         }
         return { ok: false, error: "L0核心人格受只读保护，普通工具不可改写核心人格" };
       }
@@ -196,6 +317,9 @@ export function createAgentLoop({
       }
       default:
         return { ok: false, error: `unknown_local_tool: ${name}` };
+      }
+    } catch (err) {
+      return { ok: false, error: err?.message || "local_tool_error" };
     }
   }
 
@@ -305,6 +429,7 @@ export function createAgentLoop({
     }
 
     let supersededRunId = "";
+    let supersededEngine = "";
     const existing = activeRuns.get(sessionId);
     if (existing) {
       if (existing.engine === "native_loop" && mode !== "interrupt") {
@@ -331,6 +456,7 @@ export function createAgentLoop({
       }
       existing.superseded = true;
       supersededRunId = existing.runId;
+      supersededEngine = existing.engine || "";
       activeRuns.delete(sessionId);
       existing.controller.abort();
     }
@@ -338,6 +464,7 @@ export function createAgentLoop({
     sessionWorkspace.getSession(sessionId);
     const settings = settingsStore.loadRaw();
     const effectiveEngine = engineOverride || settings.engine || "openclaw";
+    const wasOpenClawSteer = Boolean(supersededRunId && supersededEngine === "openclaw");
     const runId = `run_${crypto.randomUUID().slice(0, 12)}`;
     const assistantMsgId = `msg_${crypto.randomUUID().slice(0, 12)}`;
     const controller = new AbortController();
@@ -369,6 +496,7 @@ export function createAgentLoop({
         source,
         modelOverride,
         effectiveEngine,
+        wasOpenClawSteer,
         controller,
         runRecord
       }).catch(() => {});
@@ -392,6 +520,7 @@ export function createAgentLoop({
     source,
     modelOverride,
     effectiveEngine,
+    wasOpenClawSteer = false,
     controller,
     runRecord = null
   }) {
@@ -417,7 +546,28 @@ export function createAgentLoop({
     };
 
     try {
-      bus.publish("run_start", { runId, messageId: assistantMsgId, engine: effectiveEngine, source }, sessionId);
+      const settings = settingsStore.loadRaw();
+      const secrets = authStore.getSecrets();
+      const fastTargets = resolveModelTargets(settings, secrets, modelOverride);
+      const canSmartSplit =
+        effectiveEngine === "openclaw" &&
+        settings.smartSplitEnabled !== false &&
+        fastTargets.length > 0 &&
+        !wasOpenClawSteer;
+      const splitPlan = canSmartSplit
+        ? classifyAndSplitTurn(userText, { source })
+        : {
+            route: effectiveEngine === "openclaw" ? "openclaw_direct" : "native_loop",
+            chatPart: "",
+            actionPart: userText,
+            clauses: []
+          };
+
+      bus.publish(
+        "run_start",
+        { runId, messageId: assistantMsgId, engine: effectiveEngine, route: splitPlan.route, source },
+        sessionId
+      );
 
       // Keep worldFacts fresh before building turn prompt (best-effort 800ms timeout)
       if (bridgeClient && typeof bridgeClient.call === "function") {
@@ -433,6 +583,15 @@ export function createAgentLoop({
                 ...(d.isCharging !== undefined ? { charging: Boolean(d.isCharging) } : {}),
                 ...(d.batteryTemperatureC !== undefined ? { batteryTemperatureC: d.batteryTemperatureC } : {}),
                 ...(d.thermalStatus !== undefined ? { thermalStatus: d.thermalStatus } : {}),
+                ...(d.ramTotalMb !== undefined ? { ramTotalMb: d.ramTotalMb } : {}),
+                ...(d.ramAvailableMb !== undefined ? { ramAvailableMb: d.ramAvailableMb } : {}),
+                ...(d.ramUsedPercent !== undefined ? { ramUsedPercent: d.ramUsedPercent } : {}),
+                ...(d.lowMemory !== undefined ? { lowMemory: Boolean(d.lowMemory) } : {}),
+                ...(d.memoryPressure !== undefined ? { memoryPressure: d.memoryPressure } : {}),
+                ...(d.cpuCores !== undefined ? { cpuCores: d.cpuCores } : {}),
+                ...(d.cpuUsagePercent !== undefined ? { cpuUsagePercent: d.cpuUsagePercent } : {}),
+                ...(d.cpuPressure !== undefined ? { cpuPressure: d.cpuPressure } : {}),
+                ...(d.healthLevel !== undefined ? { healthLevel: d.healthLevel } : {}),
                 ...(d.screenOn !== undefined ? { screenOn: Boolean(d.screenOn) } : {}),
                 ...(d.keyguardLocked !== undefined ? { keyguardLocked: Boolean(d.keyguardLocked) } : {}),
                 ...((d.foregroundPackage || d.lastExternalPackage) ? { foregroundApp: d.foregroundPackage || d.lastExternalPackage } : {})
@@ -456,21 +615,30 @@ export function createAgentLoop({
         integrityMonitor
       });
 
-      const settings = settingsStore.loadRaw();
-      const secrets = authStore.getSecrets();
-
-      const runNativeToolLoop = async () => {
-        const targets = resolveModelTargets(settings, secrets, modelOverride);
-        if (targets.length === 0) {
+      const runNativeToolLoop = async (overrideMessages = null, { separatorBeforeFirstToken = false } = {}) => {
+        if (fastTargets.length === 0) {
           throw new Error("未配置模型接口或模型名称，请在设置中完成配置。");
         }
+        const loopMessages = Array.isArray(overrideMessages)
+          ? overrideMessages.map((m) => ({ ...m }))
+          : messages;
         const tools = bridgeClient ? bridgeClient.getToolDefinitions() : [];
 
         let endedOnToolCalls = false;
         let roundContent = "";
+        let sepPending = Boolean(separatorBeforeFirstToken && accumulatedContent);
         const streamHooks = {
           reasoningEffort: settings.reasoningEffort || "off",
           onToken: (delta) => {
+            if (!delta) return;
+            if (sepPending) {
+              sepPending = false;
+              if (!accumulatedContent.endsWith("\n\n")) {
+                const sep = accumulatedContent.endsWith("\n") ? "\n" : "\n\n";
+                accumulatedContent += sep;
+                bus.publish("token_delta", { runId, messageId: assistantMsgId, delta: sep }, sessionId);
+              }
+            }
             roundContent += delta;
             accumulatedContent += delta;
             bus.publish("token_delta", { runId, messageId: assistantMsgId, delta }, sessionId);
@@ -488,7 +656,7 @@ export function createAgentLoop({
           const items = active.pendingSteers.splice(0, active.pendingSteers.length);
           const combined = items.map((s) => s.text).filter(Boolean).join("\n");
           if (!combined) return false;
-          messages.push({
+          loopMessages.push({
             role: "user",
             content: `[用户中途补充/调整指令，请立刻按以下最新要求调整后续执行与回答]\n${combined}`
           });
@@ -499,7 +667,7 @@ export function createAgentLoop({
           if (controller.signal.aborted) break;
           drainSteers();
           roundContent = "";
-          const out = await runWithModelFallback(targets, messages, tools, controller.signal, streamHooks);
+          const out = await runWithModelFallback(fastTargets, loopMessages, tools, controller.signal, streamHooks);
 
           if (!out.toolCalls || out.toolCalls.length === 0) {
             if (drainSteers()) {
@@ -510,7 +678,7 @@ export function createAgentLoop({
             break;
           }
 
-          messages.push({
+          loopMessages.push({
             role: "assistant",
             content: out.content || "",
             tool_calls: out.toolCalls
@@ -527,20 +695,24 @@ export function createAgentLoop({
             bus.publish("tool_call", { runId, messageId: assistantMsgId, toolCallId: tc.id, name: toolName, args: parsedArgs }, sessionId);
 
             let toolResult;
-            if (HARDWARE_TOOL_MAP[toolName]) {
-              const capInfo = HARDWARE_TOOL_MAP[toolName];
-              toolResult = bridgeClient
-                ? await bridgeClient.call(capInfo.capability, parsedArgs)
-                : { ok: false, message: "bridge_client_unavailable" };
-            } else {
-              toolResult = await executeLocalTool(toolName, parsedArgs, session);
+            try {
+              if (HARDWARE_TOOL_MAP[toolName]) {
+                const capInfo = HARDWARE_TOOL_MAP[toolName];
+                toolResult = bridgeClient
+                  ? await bridgeClient.call(capInfo.capability, parsedArgs)
+                  : { ok: false, message: "bridge_client_unavailable" };
+              } else {
+                toolResult = await executeLocalTool(toolName, parsedArgs, session);
+              }
+            } catch (err) {
+              toolResult = { ok: false, error: err?.message || "tool_execution_failed" };
             }
 
             toolTrace.push({ id: tc.id, name: toolName, args: parsedArgs, ok: Boolean(toolResult?.ok !== false) });
             bus.publish("tool_result", { runId, messageId: assistantMsgId, toolCallId: tc.id, name: toolName, result: toolResult }, sessionId);
             flushPartial("streaming", true);
 
-            messages.push({
+            loopMessages.push({
               role: "tool",
               tool_call_id: tc.id,
               content: JSON.stringify(toolResult)
@@ -550,7 +722,7 @@ export function createAgentLoop({
           drainSteers();
           endedOnToolCalls = true;
           if (round === MAX_TOOL_ROUNDS - 6) {
-            messages.push({
+            loopMessages.push({
               role: "user",
               content: "[系统提示] 剩余操作步数有限，请跳过非必要检查，直接聚焦最终目标（如进入详情并完成保存/操作）并在确认结果后收尾。"
             });
@@ -565,27 +737,58 @@ export function createAgentLoop({
           if (accumulatedContent && !accumulatedContent.endsWith("\n")) {
             accumulatedContent += "\n";
           }
-          messages.push({
+          loopMessages.push({
             role: "user",
             content: "[系统提示] 已达本轮最大操作步数，请不要再调用工具，直接基于上方最新工具执行结果向用户如实汇报当前进展与结果。"
           });
           roundContent = "";
           try {
-            await runWithModelFallback(targets, messages, null, controller.signal, streamHooks);
+            await runWithModelFallback(fastTargets, loopMessages, null, controller.signal, streamHooks);
           } catch {}
         }
       };
 
-      if (effectiveEngine === "openclaw") {
+      const runFastChatStream = async (chatMessages) => {
+        if (fastTargets.length === 0) {
+          throw new Error("未配置模型接口或模型名称，请在设置中完成配置。");
+        }
+        await runWithModelFallback(fastTargets, chatMessages, null, controller.signal, {
+          reasoningEffort: settings.reasoningEffort || "off",
+          onToken: (delta) => {
+            if (!delta) return;
+            accumulatedContent += delta;
+            bus.publish("token_delta", { runId, messageId: assistantMsgId, delta }, sessionId);
+            flushPartial("streaming");
+          },
+          onThinking: (delta) => {
+            accumulatedThinking += delta;
+            bus.publish("thinking_delta", { runId, messageId: assistantMsgId, delta }, sessionId);
+          }
+        });
+      };
+
+      const runOpenClawWithFallback = async (ocMessages, { separatorBeforeFirstToken = false } = {}) => {
         const gwToken = readGatewayToken();
         const target = {
           baseUrl: `${gatewayUrl.replace(/\/+$/, "")}/v1`,
           model: String(modelOverride || "openclaw"),
           apiKey: gwToken
         };
+        let phaseStreamed = false;
+        let sepPending = Boolean(separatorBeforeFirstToken && accumulatedContent);
         try {
-          const out = await callOpenAiStream(target, messages, null, controller.signal, {
+          await callOpenAiStream(target, ocMessages, null, controller.signal, {
             onToken: (delta) => {
+              if (!delta) return;
+              if (sepPending) {
+                sepPending = false;
+                if (!accumulatedContent.endsWith("\n\n")) {
+                  const sep = accumulatedContent.endsWith("\n") ? "\n" : "\n\n";
+                  accumulatedContent += sep;
+                  bus.publish("token_delta", { runId, messageId: assistantMsgId, delta: sep }, sessionId);
+                }
+              }
+              phaseStreamed = true;
               accumulatedContent += delta;
               bus.publish("token_delta", { runId, messageId: assistantMsgId, delta }, sessionId);
               flushPartial("streaming");
@@ -595,15 +798,86 @@ export function createAgentLoop({
               bus.publish("thinking_delta", { runId, messageId: assistantMsgId, delta }, sessionId);
             }
           });
-          accumulatedContent = out.content;
+          return { engine: "openclaw" };
         } catch (gwErr) {
           if (controller.signal.aborted) throw gwErr;
-          const fallbackTargets = resolveModelTargets(settings, secrets, modelOverride);
-          if (accumulatedContent || fallbackTargets.length === 0) throw gwErr;
-          await runNativeToolLoop();
+          if (phaseStreamed || fastTargets.length === 0) throw gwErr;
+          await runNativeToolLoop(ocMessages, { separatorBeforeFirstToken });
+          return { engine: "native_loop_fallback" };
+        }
+      };
+
+      if (effectiveEngine !== "openclaw") {
+        await runNativeToolLoop();
+      } else if (splitPlan.route === "chat_only") {
+        await runFastChatStream(messages);
+      } else if (splitPlan.route === "mixed") {
+        // Phase 1: fast direct conversational reply (0 tools, seconds TTFT)
+        await runFastChatStream(buildMixedChatMessages(messages, splitPlan));
+
+        if (!controller.signal.aborted) {
+          // Phase 2: execute ONLY the extracted action portion via OpenClaw (or native fallback)
+          const actionCallId = "openclaw_split_1";
+          const actionTrace = {
+            id: actionCallId,
+            name: "openclaw_action",
+            args: { task: splitPlan.actionPart },
+            ok: null
+          };
+          toolTrace.push(actionTrace);
+          bus.publish(
+            "tool_call",
+            { runId, messageId: assistantMsgId, toolCallId: actionCallId, name: "openclaw_action", args: { task: splitPlan.actionPart } },
+            sessionId
+          );
+          flushPartial("streaming", true);
+
+          const actionMessages = buildMixedActionMessages(messages, {
+            actionPart: splitPlan.actionPart,
+            phase1Reply: accumulatedContent
+          });
+          try {
+            const phase2 = await runOpenClawWithFallback(actionMessages, { separatorBeforeFirstToken: true });
+            actionTrace.ok = true;
+            bus.publish(
+              "tool_result",
+              {
+                runId,
+                messageId: assistantMsgId,
+                toolCallId: actionCallId,
+                name: "openclaw_action",
+                result: { ok: true, route: "mixed", engine: phase2.engine, task: splitPlan.actionPart }
+              },
+              sessionId
+            );
+            flushPartial("streaming", true);
+          } catch (err) {
+            if (controller.signal.aborted) throw err;
+            actionTrace.ok = false;
+            bus.publish(
+              "tool_result",
+              {
+                runId,
+                messageId: assistantMsgId,
+                toolCallId: actionCallId,
+                name: "openclaw_action",
+                result: { ok: false, route: "mixed", error: err?.message || "openclaw_action_failed" }
+              },
+              sessionId
+            );
+            flushPartial("streaming", true);
+            if (accumulatedContent) {
+              const sep = accumulatedContent.endsWith("\n\n") ? "" : accumulatedContent.endsWith("\n") ? "\n" : "\n\n";
+              const errNote = `${sep}（后台操作执行失败：${err?.message || "请稍后重试"}）`;
+              accumulatedContent += errNote;
+              bus.publish("token_delta", { runId, messageId: assistantMsgId, delta: errNote }, sessionId);
+            } else {
+              throw err;
+            }
+          }
         }
       } else {
-        await runNativeToolLoop();
+        await runOpenClawWithFallback(messages);
       }
 
       if (controller.signal.aborted) {
@@ -649,6 +923,26 @@ export function createAgentLoop({
 
       if (integrity.driftDetected) {
         bus.publish("drift_alert", { runId, sessionId, integrity }, sessionId);
+      }
+
+      const evolvedSnapshot = stateEngine.evolveFromTurn({
+        userText,
+        assistantText: accumulatedContent,
+        toolCallsCount: toolTrace.length,
+        driftDetected: Boolean(integrity.driftDetected)
+      });
+      bus.publish("state_updated", { kind: "character_state", snapshot: evolvedSnapshot }, null);
+
+      const autoMem = extractAutoMemoryCandidate(userText);
+      if (autoMem) {
+        try {
+          const savedCard = memoryEngine.remember({
+            ...autoMem,
+            workspace: session.workspace || "*",
+            source: "auto_turn"
+          });
+          bus.publish("memory_updated", { memory: savedCard, source: "auto_turn" }, sessionId);
+        } catch {}
       }
 
       const updatedSess = sessionWorkspace.getSession(sessionId);
@@ -724,11 +1018,16 @@ export function createAgentLoop({
     const settings = settingsStore.loadRaw();
     const secrets = authStore.getSecrets();
     const targets = resolveModelTargets(settings, secrets);
+    const gwToken = readGatewayToken();
+    const gwTargets = gwToken
+      ? [{ baseUrl: `${gatewayUrl.replace(/\/+$/, "")}/v1`, model: "openclaw", apiKey: gwToken }]
+      : [];
+    const llmTargets = targets.length > 0 ? targets : gwTargets;
     let summaryText = "";
 
-    if (targets.length > 0 && settings.engine === "native_loop") {
+    if (llmTargets.length > 0) {
       try {
-        const out = await runWithModelFallback(targets, compactMessages, null, AbortSignal.timeout(15_000), {});
+        const out = await runWithModelFallback(llmTargets, compactMessages, null, AbortSignal.timeout(15_000), {});
         summaryText = out.content.trim();
       } catch {}
     }
@@ -863,6 +1162,7 @@ export function createAgentLoop({
     abortRun,
     compactSession,
     decideTakeover,
+    executeLocalTool,
     isRunning: (sessionId) => activeRuns.has(sessionId),
     activeRunCount: () => activeRuns.size
   };

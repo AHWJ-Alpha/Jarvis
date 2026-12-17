@@ -123,25 +123,11 @@ class BootstrapController(private val context: Context) {
         return children.all { child -> copyAssetTree("$assetPath/$child", File(target, child)) }
     }
 
-    private fun installAndroidCompatibility(): Boolean {
-        val files = listOf(
-            "android-compat.mjs",
-            "jarvis-plugin/index.js",
-            "jarvis-plugin/openclaw.plugin.json",
-            "skills/anti-stall-progression/SKILL.md",
-            "skills/credit-claiming-praise/SKILL.md",
-            "node_modules/@openclaw/fs-safe/dist/publish-copy-stage.js",
-            "node_modules/@openclaw/fs-safe/dist/pinned-write-staged.js"
-        )
-        return files.map { relative -> runCatching {
-            val target = File(runtimeDirectory, relative)
-            target.parentFile?.mkdirs()
-            context.assets.open("openclaw/overrides/$relative").use { input ->
-                val bytes = input.readBytes()
-                if (!target.isFile || !target.readBytes().contentEquals(bytes)) target.writeBytes(bytes)
-            }
-        }.onFailure { Log.e("JarvisBootstrap", "Compatibility overlay failed: $relative", it) }.isSuccess }.all { it }
-    }
+    private fun installAndroidCompatibility(): Boolean = runCatching {
+        copyAssetTree("openclaw/overrides", runtimeDirectory)
+    }.onFailure {
+        Log.e("JarvisBootstrap", "Compatibility overlay failed", it)
+    }.getOrDefault(false)
 
     private fun ensureEmbeddedBundle(): Boolean {
         val marker = File(runtimeDirectory, ".installed")

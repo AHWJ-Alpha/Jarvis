@@ -2,6 +2,8 @@ package com.jarvis.app.runtime
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -234,5 +236,50 @@ class VirtualDisplayIsolationTest {
         assertTrue(VirtualDisplayController.isThermalLaunchBlocked(43.0, now, blockedUntil))
         assertFalse(VirtualDisplayController.isThermalLaunchBlocked(40.0, now, blockedUntil))
         assertFalse(VirtualDisplayController.isThermalLaunchBlocked(43.0, blockedUntil + 1_000L, blockedUntil))
+    }
+
+    @Test
+    fun blocksQqVirtualTakeoverDuringNapCatOrRiskCooldownAndAbortsStuckNavigation() {
+        assertNotNull(
+            VirtualDisplayController.shouldBlockVirtualQqTakeover(
+                packageName = "com.tencent.mobileqq",
+                napCatEnabled = true,
+                napCatPresentOrActive = true,
+                napCatRiskCooldown = false
+            )
+        )
+        assertNotNull(
+            VirtualDisplayController.shouldBlockVirtualQqTakeover(
+                packageName = "com.tencent.mobileqq",
+                napCatEnabled = true,
+                napCatPresentOrActive = false,
+                napCatRiskCooldown = true
+            )
+        )
+        assertNull(
+            VirtualDisplayController.shouldBlockVirtualQqTakeover(
+                packageName = "com.tencent.mobileqq",
+                napCatEnabled = true,
+                napCatPresentOrActive = true,
+                napCatRiskCooldown = true,
+                forceVirtualDisplay = true
+            )
+        )
+        assertNull(
+            VirtualDisplayController.shouldBlockVirtualQqTakeover(
+                packageName = "com.tencent.mm",
+                napCatEnabled = true,
+                napCatPresentOrActive = true,
+                napCatRiskCooldown = true
+            )
+        )
+
+        assertEquals(15_000L, VirtualDisplayController.computeNavRetryDelayMs(1))
+        assertEquals(30_000L, VirtualDisplayController.computeNavRetryDelayMs(2))
+        assertEquals(60_000L, VirtualDisplayController.computeNavRetryDelayMs(3))
+        assertEquals(180_000L, VirtualDisplayController.computeNavRetryDelayMs(8))
+
+        assertFalse(VirtualDisplayController.shouldAbortStuckNavigation(5))
+        assertTrue(VirtualDisplayController.shouldAbortStuckNavigation(6))
     }
 }

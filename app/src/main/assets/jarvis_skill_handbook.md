@@ -171,3 +171,16 @@
    - **息屏保持 CPU 唤醒**：`auto_browse`、`start_takeover`、`takeover_current` 与 `ChatGuard24hManager` 通知代回均自动持有 `PARTIAL_WAKE_LOCK`（保持实体屏熄灭省电，仅维持后台任务不休眠）。
    - **息屏不误判主屏占用**：当实体屏幕熄灭（`!isInteractive`）时，`VirtualDisplayController` 不会再误判主屏占用而拒投虚拟屏，且 `hybrid` 接管模式在息屏时无缝切换至后台 `VirtualDisplay` 继续巡检并回复消息。
    - **息屏直接调用**：用户开启息屏刷视频或息屏接管后，直接调用 `jarvis_virtual_screen(action="auto_browse", ...)`、`jarvis_virtual_screen(action="start_takeover", ...)` 或 `jarvis_chat_guard(action="enable", ...)` 即可在黑屏待机时持续运行。
+
+---
+
+## 第 12 章：双轨 QQ 省 Token 托管（NapCat）与全软件通用优化 + 原生 QQ 扩展动作
+
+1. **QQ 聊天专属省 Token 通道（`jarvis_napcat_qq` / `NapCatOneBotBridge`）**：
+   - 直连本机 NapCat OneBot WS(`3001`) + HTTP(`3000`)，直接接收结构化群/私聊/戳一戳 JSON（0 UI 噪音、0 OCR、0 工具 Schema 膨胀），并内置 **3 秒连发防抖合并**与**精简模型直连**。
+   - **自动互斥 & 秒级兜底**：NapCat 在线时自动接管 QQ 消息并屏蔽原生通知双发；若 NapCat 未登录（如 6099 WebUI 在线但 3000/3001 未开）或掉线，自动无缝回退 Jarvis 原生 `ChatGuard24hManager`。
+2. **NapCat 做不到的 QQ 动作 → Jarvis 原生 UI 工作流（`jarvis_phone_action`）**：
+   - **发 QQ 空间说说**：`jarvis_phone_action(action="qq_post_qzone", text="...", submit=true)`（无障碍+OCR 兼容 H5 空间控件）。
+   - **搜 QQ 号 / 昵称加好友**：`jarvis_phone_action(action="qq_add_friend", account="...", greeting="...", remark="...")`（纯数字 QQ 号优先 DeepLink 直达资料卡）。
+3. **全软件通用方案省 Token 升级（微信 / TIM / Telegram / 钉钉 / 飞书 / 小红书 / B站 / 抖音 / 微博 / Discord）**：
+   - `jarvis_chat_guard` 新增 **3 秒连发防抖合并**、`lowTokenDirectModel=true` 精简模型直连（跳过网关工具 Schema 膨胀）及 `ChatContextMemoryStore` O(1) 三层记忆；`jarvis_virtual_screen` 新增 UI 噪点过滤与 `visionForImages=false` 纯文字低功耗模式。

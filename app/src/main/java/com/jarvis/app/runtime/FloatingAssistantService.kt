@@ -359,6 +359,14 @@ class FloatingAssistantService : Service() {
             // follow 模式下系统切深浅色不会写 prefs，只能靠配置变化触发重算。
             syncTheme()
             applyBubblePosition(force = true)
+            if (expanded) {
+                content?.let { root ->
+                    params?.let { window ->
+                        applyExpandedPanelBounds(root, window)
+                        runCatching { windowManager.updateViewLayout(root, window) }
+                    }
+                }
+            }
         }
     }
 
@@ -1104,18 +1112,12 @@ class FloatingAssistantService : Service() {
         if (voiceRecorder.isRecording() && !popupRecordingActive) {
             voiceBar?.visibility = View.VISIBLE
         }
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
-        window.width = minOf(dp(396), (screenW - dp(24)).coerceAtLeast(dp(280)))
-        window.height = minOf(dp(410), (screenH * 0.48f).toInt().coerceAtLeast(dp(300)))
+        applyExpandedPanelBounds(root, window)
         window.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         window.alpha = 1f
         @Suppress("DEPRECATION")
         window.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        window.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        window.x = 0
-        window.y = dp(18)
         runCatching { windowManager.updateViewLayout(root, window) }
         render(FloatingAssistantController.snapshot)
         syncHistoryFromDaemonIfReady()
@@ -1134,6 +1136,17 @@ class FloatingAssistantService : Service() {
             .setDuration(250L)
             .setInterpolator(OvershootInterpolator(0.85f))
             .start()
+    }
+
+    private fun applyExpandedPanelBounds(root: View, window: WindowManager.LayoutParams) {
+        val dm = resources.displayMetrics
+        val spec = computeExpandedPanelSpec(dm.widthPixels, dm.heightPixels, contentAreaHeight(), dm.density)
+        window.width = spec.widthPx
+        window.height = spec.heightPx
+        window.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        window.x = 0
+        window.y = spec.bottomMarginPx
+        root.clipToOutline = true
     }
 
     private fun isRunActive(): Boolean = taskRunning || daemonRemoteRunning
@@ -3244,6 +3257,39 @@ class FloatingAssistantService : Service() {
         private const val KEY_BUBBLE_LEFT = "bubbleDockLeft"
         private const val KEY_BUBBLE_Y = "bubbleY"
         private const val DEFAULT_DOCK_RATIO = 0.62f
+
+        internal data class ExpandedPanelSpec(
+            val widthPx: Int,
+            val heightPx: Int,
+            val bottomMarginPx: Int,
+            val isLandscape: Boolean
+        )
+
+        internal fun computeExpandedPanelSpec(
+            screenW: Int,
+            screenH: Int,
+            contentH: Int,
+            density: Float
+        ): ExpandedPanelSpec {
+            val d = density.coerceAtLeast(1f)
+            fun dpPx(v: Int): Int = (v * d).toInt()
+            val landscape = screenW > screenH
+            return if (landscape) {
+                ExpandedPanelSpec(
+                    widthPx = minOf(dpPx(560), (screenW * 0.66f).toInt().coerceAtLeast(dpPx(320))),
+                    heightPx = minOf(dpPx(296), (contentH * 0.78f).toInt().coerceAtLeast(dpPx(200))).coerceAtMost(contentH.coerceAtLeast(dpPx(200))),
+                    bottomMarginPx = dpPx(8),
+                    isLandscape = true
+                )
+            } else {
+                ExpandedPanelSpec(
+                    widthPx = minOf(dpPx(396), (screenW - dpPx(24)).coerceAtLeast(dpPx(280))),
+                    heightPx = minOf(dpPx(410), (screenH * 0.48f).toInt().coerceAtLeast(dpPx(300))),
+                    bottomMarginPx = dpPx(18),
+                    isLandscape = false
+                )
+            }
+        }
         private const val OVERLAY_HARD_TIMEOUT_MS = 180_000L
         /** 快照没有 error 位（FloatingAssistantController 不在本阶段改动范围内），只能按文案判定失败。 */
         private val ERROR_HINTS = listOf("失败", "错误", "无法", "未开启", "未找到", "超时", "拒绝", "异常", "请先", "error", "failed")

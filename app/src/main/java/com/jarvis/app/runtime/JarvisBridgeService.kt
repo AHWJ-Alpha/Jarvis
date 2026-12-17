@@ -24,6 +24,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import java.io.File
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -51,6 +52,15 @@ class JarvisBridgeService : Service() {
         put("charging", dev.charging)
         if (dev.batteryTemperatureC.isFinite()) put("batteryTemperatureC", dev.batteryTemperatureC)
         put("thermalStatus", dev.thermalStatus)
+        put("ramTotalMb", dev.ramTotalMb)
+        put("ramAvailableMb", dev.ramAvailableMb)
+        put("ramUsedPercent", dev.ramUsedPercent)
+        put("lowMemory", dev.lowMemory)
+        put("memoryPressure", dev.memoryPressure)
+        put("cpuCores", dev.cpuCores)
+        put("cpuUsagePercent", dev.cpuUsagePercent)
+        put("cpuPressure", dev.cpuPressure)
+        put("healthLevel", dev.healthLevel)
         put("screenOn", dev.screenOn)
         put("keyguardLocked", dev.keyguardLocked)
         if (foregroundApp.isNotBlank()) put("foregroundApp", foregroundApp)
@@ -60,7 +70,9 @@ class JarvisBridgeService : Service() {
         scope.launch {
             val dev = runCatching { CognitiveWorldModel.refreshDeviceFacts(this@JarvisBridgeService) }.getOrNull() ?: return@launch
             val fg = ForegroundAppTracker.currentPackage().orEmpty()
-            val sig = "${dev.batteryPercent}|${dev.charging}|${dev.thermalStatus}|${dev.screenOn}|${dev.keyguardLocked}|$fg"
+            val ramBucket = if (dev.ramUsedPercent >= 0) dev.ramUsedPercent / 5 else -1
+            val cpuBucket = if (dev.cpuUsagePercent >= 0) dev.cpuUsagePercent / 10 else -1
+            val sig = "${dev.batteryPercent}|${dev.charging}|${dev.thermalStatus}|$ramBucket|$cpuBucket|${dev.healthLevel}|${dev.screenOn}|${dev.keyguardLocked}|$fg"
             if (!force && sig == lastSyncedSignature) return@launch
             if (postDeviceEventSync(this@JarvisBridgeService, buildDeviceFactsPayload(event, dev, fg))) {
                 lastSyncedSignature = sig
@@ -178,8 +190,17 @@ class JarvisBridgeService : Service() {
                 }
                 ensureFloatingAssistantRestored()
             }
-            val result = OpenClawProcessManager.get(this@JarvisBridgeService).start()
-            Log.i("JarvisGateway", "started=${result.started} ${result.message}")
+            val engine = JarvisDaemonProcessManager.readConfiguredEngine(File(filesDir, "jarvis/data"))
+            if (!NapCatOneBotBridge.configFileExists(this@JarvisBridgeService) && fullRoot) {
+                runCatching { NapCatOneBotBridge.autoDetectLocalConfig(this@JarvisBridgeService) }
+            }
+            runCatching { NapCatOneBotBridge.startIfEnabled(this@JarvisBridgeService) }
+            if (engine.equals("openclaw", ignoreCase = true)) {
+                val result = OpenClawProcessManager.get(this@JarvisBridgeService).start()
+                Log.i("JarvisGateway", "started=${result.started} ${result.message}")
+            } else {
+                Log.i("JarvisGateway", "Skipped auto-start: engine=$engine")
+            }
             delay(3_000L)
             runCatching {
                 val rec = PersistentCognitiveRuntime.recoverActiveIntentions(this@JarvisBridgeService)
@@ -199,8 +220,10 @@ class JarvisBridgeService : Service() {
             var gwNextRetryMs = 0L
             var daemonFailures = 0
             var daemonNextRetryMs = 0L
+            var consecutiveCriticalHealth = 0
+            var lastAutoTrimMs = 0L
             while (isActive) {
-                var nextDelayMs = 60_000L
+                var nextDelayMs = 90_000L
                 val now = System.currentTimeMillis()
                 runCatching {
                     val dev = CognitiveWorldModel.refreshDeviceFacts(this@JarvisBridgeService)
@@ -208,6 +231,10 @@ class JarvisBridgeService : Service() {
                     val butlerOn = ButlerEventHub.loadConfig(this@JarvisBridgeService).enabled
                     val guardOn = ChatGuard24hManager.loadConfig(this@JarvisBridgeService).enabled
                     val fullRoot = getSharedPreferences("jarvis_config", MODE_PRIVATE).getInt("rootMode", 1) == 2
+                    val engine = JarvisDaemonProcessManager.readConfiguredEngine(File(filesDir, "jarvis/data"))
+                    val hasActiveWork = DaemonClient.hasActiveRun(this@JarvisBridgeService) ||
+                        VirtualDisplayController.isAnyTakeoverActive() ||
+                        FloatingAssistantController.snapshot.busy
 
                     // 1. 24h 无障碍防断看门狗：Root 完全模式下发现无障碍被系统悄悄关掉时自动秒连
                     if (fullRoot && (butlerOn || guardOn)) {
@@ -224,13 +251,17 @@ class JarvisBridgeService : Service() {
                         ButlerEventHub.tickActiveSession(this@JarvisBridgeService)
                     }
 
-                    // 3. 24h Gateway 看门狗：高温过载（>=45°C）时不强行拉起，故障指数退避防连续重启空转
-                    if ((guardOn || butlerOn) && (!dev.batteryTemperatureC.isFinite() || dev.batteryTemperatureC < 45.0)) {
-                        val gw = OpenClawProcessManager.get(this@JarvisBridgeService)
-                        if (gw.isHealthyCached(45_000L)) {
-                            gwFailures = 0
-                            gwNextRetryMs = 0L
-                        } else if (now >= gwNextRetryMs) {
+                    // 3. OpenClaw Gateway 内存/休眠自适应与看门狗（空闲休眠省 1GB RAM；仅 openclaw 引擎且亮屏需用时自动拉起）
+                    val gw = OpenClawProcessManager.get(this@JarvisBridgeService)
+                    if (gw.isProcessAlive()) {
+                        val memAction = gw.trimOrSleepIfNeeded(screenOn = dev.screenOn, hasActiveWork = hasActiveWork)
+                        if (memAction.startsWith("idle_sleep") || memAction.startsWith("recycled")) {
+                            Log.i("JarvisGateway", "Memory governor: $memAction")
+                        }
+                    } else if (!gw.sleepingByGovernor && engine.equals("openclaw", ignoreCase = true) && (guardOn || butlerOn) && dev.screenOn &&
+                        (!dev.batteryTemperatureC.isFinite() || dev.batteryTemperatureC < 45.0)
+                    ) {
+                        if (now >= gwNextRetryMs) {
                             val heal = gw.ensureRunning()
                             if (heal.started) {
                                 gwFailures = 0
@@ -243,12 +274,15 @@ class JarvisBridgeService : Service() {
                         }
                     }
 
-                    // 3b. Jarvis Daemon 看门狗：核心 Node 守护进程掉线补起（带缓存探活 + 指数退避 + 高温退避）
+                    // 3b. Jarvis Daemon 看门狗 + 膨胀回收：核心 Node 守护进程掉线补起或 RSS>260MB 空闲重启
                     if (!dev.batteryTemperatureC.isFinite() || dev.batteryTemperatureC < 45.0) {
                         val daemon = JarvisDaemonProcessManager.get(this@JarvisBridgeService)
                         if (daemon.isHealthyCached(45_000L)) {
                             daemonFailures = 0
                             daemonNextRetryMs = 0L
+                            if (daemon.recycleIfBloated(hasActiveWork = hasActiveWork)) {
+                                Log.i("JarvisDaemon", "Recycled bloated Daemon to reclaim RAM")
+                            }
                         } else if (now >= daemonNextRetryMs) {
                             val heal = daemon.start()
                             if (heal.started) {
@@ -262,14 +296,44 @@ class JarvisBridgeService : Service() {
                         }
                     }
 
-                    // 4. 持续意图恢复看门狗：确保已持久化的活跃虚拟屏接管在温控与电量允许范围内自愈续接
+                    // 3c. 空闲 WebView 释放（5 分钟无后台网页调用且不可见时回收 Chromium 进程内存）
+                    if (JarvisWebBrowserManager.trimIfIdle(idleTimeoutMs = 5 * 60_000L, nowMs = now)) {
+                        Log.i("JarvisBrowser", "Trimmed idle WebView to reclaim RAM")
+                    }
+
+                    // 3d. 连续高危内存/CPU 自保养护（连续 2 轮 critical 且空闲、冷却 >=10 分钟，仅安全释放缓存）
+                    if (dev.healthLevel == "critical") {
+                        consecutiveCriticalHealth += 1
+                    } else {
+                        consecutiveCriticalHealth = 0
+                    }
+                    if (consecutiveCriticalHealth >= 2 && !hasActiveWork && (now - lastAutoTrimMs) >= 10 * 60_000L) {
+                        lastAutoTrimMs = now
+                        consecutiveCriticalHealth = 0
+                        val trimRes = runCatching {
+                            SystemHealthManager.executeCapability(this@JarvisBridgeService, JSONObject().put("action", "trim_memory"))
+                        }.getOrNull()
+                        if (trimRes?.ok == true) {
+                            CognitiveWorldModel.recordEventSummary(
+                                this@JarvisBridgeService,
+                                "system.health.auto_trim",
+                                "native",
+                                trimRes.message,
+                                0.75
+                            )
+                            Log.i("JarvisHealth", "Auto critical self-care: ${trimRes.message}")
+                        }
+                    }
+
+                    // 4. 持续意图恢复看门狗 & NapCat WS 连接保活
+                    runCatching { NapCatOneBotBridge.ensureConnectedIfEnabled(this@JarvisBridgeService) }
                     if (PersistentCognitiveRuntime.shouldAllowTakeoverRecovery(dev.batteryTemperatureC, dev.batteryPercent, dev.charging)) {
                         PersistentCognitiveRuntime.recoverActiveIntentions(this@JarvisBridgeService)
                     }
 
                     if (!dev.screenOn) {
                         nextDelayMs = 300_000L
-                    } else if (dev.batteryTemperatureC.isFinite() && dev.batteryTemperatureC >= 43.0) {
+                    } else if (dev.batteryTemperatureC.isFinite() && dev.batteryTemperatureC >= 42.0) {
                         nextDelayMs = 180_000L
                     }
                 }
@@ -366,6 +430,7 @@ class JarvisBridgeService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { NapCatOneBotBridge.stop() }
         runCatching { ScreenshotWatcher.stop(this) }
         runCatching { unregisterReceiver(unlockReceiver) }
         runBlocking { JarvisDaemonProcessManager.get(this@JarvisBridgeService).stop() }

@@ -54,6 +54,51 @@ object JarvisWebBrowserManager {
     @Volatile private var pendingLoadLatch: CountDownLatch? = null
     @Volatile private var activeActivityRef: WeakReference<AiBrowserActivity>? = null
     @Volatile private var uiListener: UiListener? = null
+    @Volatile private var lastUsedAtMs: Long = 0L
+
+    internal fun shouldTrimWebView(
+        hasWebView: Boolean,
+        hasVisibleActivity: Boolean,
+        lastUsedAtMs: Long,
+        nowMs: Long,
+        idleTimeoutMs: Long
+    ): Boolean {
+        if (!hasWebView || hasVisibleActivity || lastUsedAtMs <= 0L) return false
+        return (nowMs - lastUsedAtMs) >= idleTimeoutMs
+    }
+
+    /** 当浏览器无前台页面且闲置超时后销毁 Chromium WebView 释放 ~150-250MB 内存（Cookie 与持久化存储不受影响）。 */
+    fun trimIfIdle(
+        idleTimeoutMs: Long = 5 * 60_000L,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!shouldTrimWebView(webView != null, isVisibleToUser(), lastUsedAtMs, nowMs, idleTimeoutMs)) {
+            return false
+        }
+        val trimmed = runOnMainSync(timeoutMs = 3_000L) {
+            synchronized(lock) {
+                val wv = webView ?: return@synchronized false
+                if (!shouldTrimWebView(true, isVisibleToUser(), lastUsedAtMs, nowMs, idleTimeoutMs)) {
+                    return@synchronized false
+                }
+                runCatching {
+                    wv.onPause()
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.clearCache(false)
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.destroy()
+                }
+                webView = null
+                contextWrapper = null
+                isLoading = false
+                pendingLoadLatch?.countDown()
+                pendingLoadLatch = null
+                true
+            }
+        }
+        return trimmed == true
+    }
 
     internal fun normalizeUrl(raw: String): String {
         val clean = raw.trim()
@@ -206,6 +251,7 @@ object JarvisWebBrowserManager {
     }
 
     fun attachToActivity(activity: AiBrowserActivity, container: ViewGroup): WebView {
+        lastUsedAtMs = System.currentTimeMillis()
         val wv = ensureWebViewOnMain(activity)
         activeActivityRef = WeakReference(activity)
         contextWrapper?.baseContext = activity
@@ -219,6 +265,7 @@ object JarvisWebBrowserManager {
     }
 
     fun detachFromActivity(activity: AiBrowserActivity, container: ViewGroup) {
+        lastUsedAtMs = System.currentTimeMillis()
         val wv = webView ?: return
         if (wv.parent === container) {
             container.removeView(wv)
@@ -358,6 +405,7 @@ object JarvisWebBrowserManager {
     }
 
     fun executeCapability(context: Context, arguments: JSONObject): CapabilityResult {
+        lastUsedAtMs = System.currentTimeMillis()
         val action = arguments.optString("action", "status").trim().lowercase()
         val showUi = arguments.optBoolean("show", false)
         return when (action) {

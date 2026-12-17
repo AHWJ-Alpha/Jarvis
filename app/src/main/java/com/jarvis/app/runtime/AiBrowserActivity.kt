@@ -2,6 +2,7 @@ package com.jarvis.app.runtime
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -55,7 +56,7 @@ class AiBrowserActivity : ComponentActivity(), JarvisWebBrowserManager.UiListene
             setBackgroundColor(palette.panelTop)
         }
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
@@ -123,6 +124,7 @@ class AiBrowserActivity : ComponentActivity(), JarvisWebBrowserManager.UiListene
             setPadding(dp(12), 0, dp(12), dp(4))
         }
         rootLayout.addView(titleChip, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
+        updateLandscapeChrome(resources.configuration.orientation)
 
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -165,6 +167,17 @@ class AiBrowserActivity : ComponentActivity(), JarvisWebBrowserManager.UiListene
         progressBar.visibility = if (loading && progress < 100) View.VISIBLE else View.GONE
         progressBar.progress = progress.coerceIn(0, 100)
         reloadBtn.text = if (loading) "✕" else "↻"
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateLandscapeChrome(newConfig.orientation)
+    }
+
+    private fun updateLandscapeChrome(orientation: Int) {
+        if (this::titleChip.isInitialized) {
+            titleChip.visibility = if (orientation == Configuration.ORIENTATION_LANDSCAPE) View.GONE else View.VISIBLE
+        }
     }
 
     private fun navBtn(label: String, palette: XiaoAiOverlayPalette, onClick: () -> Unit): Button =

@@ -176,3 +176,83 @@ export function runLegacyMigration({
     return { migrated: false, error: err?.message || "migration_failed" };
   }
 }
+
+/**
+ * Incrementally imports any newer entries from legacy Kotlin JSON files into Daemon's
+ * unified stores without overwriting existing Daemon edits or creating duplicates.
+ */
+export function syncLegacyAdditions({ dataDir, legacyRootDir, memoryEngine, sessionWorkspace }) {
+  if (!legacyRootDir) return { synced: false, reason: "no_legacy_dir" };
+  const syncMetaFile = path.join(dataDir, "legacy_sync_meta.json");
+  const prevSync = readJson(syncMetaFile, {});
+  const memFile = path.join(legacyRootDir, "companion-memory.json");
+  const wsFile = path.join(legacyRootDir, "workspaces.json");
+
+  let memMtime = 0;
+  let wsMtime = 0;
+  try {
+    if (fs.existsSync(memFile)) memMtime = fs.statSync(memFile).mtimeMs;
+  } catch {}
+  try {
+    if (fs.existsSync(wsFile)) wsMtime = fs.statSync(wsFile).mtimeMs;
+  } catch {}
+
+  let addedMemories = 0;
+  let addedWorkspaces = 0;
+
+  if (wsMtime > Number(prevSync.wsMtime || 0)) {
+    const legacyWs = readJson(wsFile, null);
+    const wsArray = Array.isArray(legacyWs?.workspaces) ? legacyWs.workspaces : [];
+    for (const w of wsArray) {
+      if (!w?.name || sessionWorkspace.findWorkspace(w.name)) continue;
+      sessionWorkspace.upsertWorkspace({
+        name: w.name,
+        useGlobalPersona: w.useGlobalPersona !== false,
+        mentorPrompt: w.mentorPrompt || "",
+        worldBook: w.worldBook || "",
+        description: w.description || "",
+        archived: Boolean(w.archived),
+        createdByAi: Boolean(w.createdByAi)
+      });
+      addedWorkspaces += 1;
+    }
+  }
+
+  if (memMtime > Number(prevSync.memMtime || 0)) {
+    const legacyMem = readJson(memFile, null);
+    const cards = Array.isArray(legacyMem?.memories)
+      ? legacyMem.memories
+      : (Array.isArray(legacyMem?.cards) ? legacyMem.cards : (Array.isArray(legacyMem) ? legacyMem : []));
+    const existing = memoryEngine.list({ workspace: "*", includeSuperseded: true, limit: 500 });
+    const existingIds = new Set(existing.map((c) => c.id));
+    const existingKeys = new Set(
+      existing.map((c) => `${c.workspace}::${c.type}::${String(c.content || "").trim().toLowerCase()}`)
+    );
+    for (const card of cards) {
+      const content = String(card?.content || "").trim();
+      if (!content) continue;
+      const ws = String(card.workspace || "*").trim() || "*";
+      const type = String(card.category || card.type || "fact").trim().toLowerCase();
+      const dedupKey = `${ws}::${type}::${content.toLowerCase()}`;
+      if ((card.id && existingIds.has(card.id)) || existingKeys.has(dedupKey)) continue;
+      const saved = memoryEngine.remember({
+        id: card.id || null,
+        content,
+        type,
+        workspace: ws,
+        keywords: card.keywords || [],
+        importance: Number(card.importance) || 3,
+        source: "legacy_sync",
+        nowMs: Number(card.updatedAt) || Date.now()
+      });
+      existingIds.add(saved.id);
+      existingKeys.add(dedupKey);
+      addedMemories += 1;
+    }
+  }
+
+  if (memMtime > Number(prevSync.memMtime || 0) || wsMtime > Number(prevSync.wsMtime || 0)) {
+    writeJsonAtomic(syncMetaFile, { memMtime, wsMtime, syncedAt: Date.now() });
+  }
+  return { synced: true, addedMemories, addedWorkspaces };
+}

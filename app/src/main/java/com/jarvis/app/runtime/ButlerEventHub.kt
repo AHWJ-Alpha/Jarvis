@@ -66,23 +66,29 @@ data class ButlerConfig(
     val watchAppOveruse: Boolean = true,
     val watchLateNight: Boolean = true,
     val watchVipNotifications: Boolean = true,
-    val watchUnlockGreet: Boolean = true,
+    val watchUnlockGreet: Boolean = false,
     val watchScreenshots: Boolean = true,
+    val watchPowerEvents: Boolean = false,
+    val allowNonAiFallbackPopup: Boolean = false,
     val overuseMinutes: Int = 25,
     val lateNightStartHour: Int = 0,
     val lateNightEndHour: Int = 5,
     val cooldownMinutes: Int = 20,
     val vipKeywords: List<String> = listOf("想你", "约", "夜宵", "电影", "学姐", "宝贝", "喜欢"),
     val entertainmentPackages: List<String> = DEFAULT_ENTERTAINMENT_PACKAGES,
-    val customWatchers: List<ButlerCustomWatcher> = emptyList()
+    val customWatchers: List<ButlerCustomWatcher> = emptyList(),
+    val configVersion: Int = CURRENT_CONFIG_VERSION
 ) {
     fun toJson(): JSONObject = JSONObject()
+        .put("configVersion", configVersion)
         .put("enabled", enabled)
         .put("watchAppOveruse", watchAppOveruse)
         .put("watchLateNight", watchLateNight)
         .put("watchVipNotifications", watchVipNotifications)
         .put("watchUnlockGreet", watchUnlockGreet)
         .put("watchScreenshots", watchScreenshots)
+        .put("watchPowerEvents", watchPowerEvents)
+        .put("allowNonAiFallbackPopup", allowNonAiFallbackPopup)
         .put("overuseMinutes", overuseMinutes)
         .put("lateNightStartHour", lateNightStartHour)
         .put("lateNightEndHour", lateNightEndHour)
@@ -92,6 +98,8 @@ data class ButlerConfig(
         .put("customWatchers", JSONArray().apply { customWatchers.forEach { put(it.toJson()) } })
 
     companion object {
+        const val CURRENT_CONFIG_VERSION = 2
+
         val DEFAULT_ENTERTAINMENT_PACKAGES = listOf(
             "tv.danmaku.bili",
             "com.ss.android.ugc.aweme",
@@ -113,20 +121,25 @@ data class ButlerConfig(
             } else DEFAULT_ENTERTAINMENT_PACKAGES
             val cwArr = obj.optJSONArray("customWatchers") ?: JSONArray()
             val cws = (0 until cwArr.length()).mapNotNull { cwArr.optJSONObject(it)?.let(ButlerCustomWatcher::fromJson) }
+            val rawVer = obj.optInt("configVersion", 1)
+            val isV2 = rawVer >= CURRENT_CONFIG_VERSION
             return ButlerConfig(
                 enabled = obj.optBoolean("enabled", true),
                 watchAppOveruse = obj.optBoolean("watchAppOveruse", true),
                 watchLateNight = obj.optBoolean("watchLateNight", true),
                 watchVipNotifications = obj.optBoolean("watchVipNotifications", true),
-                watchUnlockGreet = obj.optBoolean("watchUnlockGreet", true),
+                watchUnlockGreet = if (isV2) obj.optBoolean("watchUnlockGreet", false) else false,
                 watchScreenshots = obj.optBoolean("watchScreenshots", true),
+                watchPowerEvents = if (isV2) obj.optBoolean("watchPowerEvents", false) else false,
+                allowNonAiFallbackPopup = obj.optBoolean("allowNonAiFallbackPopup", false),
                 overuseMinutes = obj.optInt("overuseMinutes", 25).coerceIn(1, 240),
                 lateNightStartHour = obj.optInt("lateNightStartHour", 0).coerceIn(0, 23),
                 lateNightEndHour = obj.optInt("lateNightEndHour", 5).coerceIn(0, 23),
                 cooldownMinutes = obj.optInt("cooldownMinutes", 20).coerceIn(1, 240),
                 vipKeywords = vips,
                 entertainmentPackages = ents,
-                customWatchers = cws
+                customWatchers = cws,
+                configVersion = maxOf(rawVer, CURRENT_CONFIG_VERSION)
             )
         }
     }
@@ -204,7 +217,15 @@ object ButlerEventHub {
     /** 0-Token 前台 App 观察钩子（由 JarvisAccessibilityService.onAccessibilityEvent 调用，微秒级无阻塞）。 */
     fun onForegroundAppObserved(context: Context, packageName: String?, nowMs: Long = System.currentTimeMillis()) {
         val pkg = packageName?.trim().orEmpty()
-        if (pkg.isEmpty() || pkg == context.packageName || pkg == "com.android.systemui" || pkg == "com.miui.home") return
+        if (pkg.isEmpty() || pkg == context.packageName) {
+            synchronized(lock) {
+                currentPkg = ""
+                currentPkgSinceMs = 0L
+                lastSamePkgEvalMs = 0L
+            }
+            return
+        }
+        if (pkg == "com.android.systemui" || pkg == "com.miui.home") return
         val cfg = loadConfig(context)
         if (!cfg.enabled) return
 
@@ -260,8 +281,8 @@ object ButlerEventHub {
             val hour = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.HOUR_OF_DAY)
             maybeTrigger(
                 context, cfg, "builtin:latenight",
-                "现在已经是深夜 ${hour} 点多，主人还没睡觉，正在玩手机（$pkg）",
-                "结合你的人设关心或傲娇抗议主人熬夜，自由选择组合震动、顶层哄睡交互卡 ui.inject 或悬浮气泡催主人睡觉",
+                "现在已经是深夜 ${hour} 点多，主人还没睡觉，正在使用 $pkg",
+                "严禁像冰冷报时机器一样直接喊“几点啦快睡”切断主人刚才的聊天剧情！请先结合上方主线对话的未完话题、氛围或关系，顺着语气温柔或傲娇地轻声关心一下还没睡，再自然留个接话口",
                 nowMs
             )
         }
@@ -290,10 +311,10 @@ object ButlerEventHub {
         onForegroundAppObserved(context, pkg, nowMs)
     }
 
-    /** 0-Token 身体充能/低电量生理反射钩子（由 JarvisBridgeService 电源广播调用）。 */
+    /** 0-Token 身体充能/低电量生理反射钩子（由 JarvisBridgeService 电源广播调用，默认关闭以免插拔充电频繁弹窗）。 */
     fun onPowerStateChanged(context: Context, connected: Boolean, batteryPct: Int, nowMs: Long = System.currentTimeMillis()) {
         val cfg = loadConfig(context)
-        if (!cfg.enabled) return
+        if (!cfg.enabled || !cfg.watchPowerEvents) return
         if (connected) {
             ButlerActivityTimeline.recordButlerAction(context, "插上充电器开始充能（电量 ${batteryPct}%）", nowMs)
             maybeTrigger(
@@ -370,7 +391,7 @@ object ButlerEventHub {
             maybeTrigger(
                 context, cfg, "builtin:latenight_unlock",
                 "深夜主人又摸出手机解锁了",
-                "结合你的人设抓包主人深夜玩手机，自由组合震动、顶层互动卡或悬浮气泡抗议并哄主人睡觉",
+                "严禁生硬整点报时或模板催睡！先呼应上方未完的主线剧情或近况，再顺着你的人设轻巧地抓包并哄主人早点休息，自由组合震动或悬浮气泡",
                 nowMs
             )
             return
@@ -451,6 +472,8 @@ object ButlerEventHub {
                     watchVipNotifications = arguments.optBoolean("watchVipNotifications", old.watchVipNotifications),
                     watchUnlockGreet = arguments.optBoolean("watchUnlockGreet", old.watchUnlockGreet),
                     watchScreenshots = arguments.optBoolean("watchScreenshots", old.watchScreenshots),
+                    watchPowerEvents = arguments.optBoolean("watchPowerEvents", old.watchPowerEvents),
+                    allowNonAiFallbackPopup = arguments.optBoolean("allowNonAiFallbackPopup", old.allowNonAiFallbackPopup),
                     overuseMinutes = arguments.optInt("overuseMinutes", old.overuseMinutes).coerceIn(1, 240),
                     cooldownMinutes = arguments.optInt("cooldownMinutes", old.cooldownMinutes).coerceIn(1, 240)
                 )
@@ -572,6 +595,28 @@ object ButlerEventHub {
         }
     }
 
+    internal fun isAmbientOrTimeTrigger(triggerKey: String): Boolean =
+        triggerKey.startsWith("builtin:latenight") ||
+            triggerKey.startsWith("builtin:overuse") ||
+            triggerKey.startsWith("builtin:commentary") ||
+            triggerKey.startsWith("builtin:unlock_greet") ||
+            triggerKey == "proactive:heartbeat"
+
+    internal fun shouldDeferForActiveDialogue(
+        triggerKey: String,
+        foregroundPackage: String,
+        ownPackage: String,
+        hasActiveRun: Boolean,
+        lastMainDialogueAtMs: Long,
+        nowMs: Long,
+        quietWindowMs: Long = 10 * 60_000L
+    ): Boolean {
+        if (!isAmbientOrTimeTrigger(triggerKey)) return false
+        if (hasActiveRun) return true
+        if (ownPackage.isNotBlank() && foregroundPackage == ownPackage) return true
+        return lastMainDialogueAtMs > 0L && nowMs >= lastMainDialogueAtMs && (nowMs - lastMainDialogueAtMs) < quietWindowMs
+    }
+
     internal fun canFireWithCooldown(
         triggerKey: String,
         nowMs: Long,
@@ -635,6 +680,19 @@ object ButlerEventHub {
             appendReaction("实时对话接管进行中，管家静默避让：$triggerKey")
             return
         }
+        val fgPkg = ForegroundAppTracker.currentPackage().orEmpty().ifBlank { currentPkg }
+        if (shouldDeferForActiveDialogue(
+                triggerKey = triggerKey,
+                foregroundPackage = fgPkg,
+                ownPackage = context.packageName,
+                hasActiveRun = false,
+                lastMainDialogueAtMs = DaemonClient.peekRecentMainDialogueAtMs(),
+                nowMs = nowMs
+            )
+        ) {
+            appendReaction("主线对话/剧情进行中，推迟轻量提醒：$triggerKey")
+            return
+        }
         val cooldownMs = cfg.cooldownMinutes * 60_000L
         val canPassLocal = synchronized(lock) {
             !dispatching && canFireWithCooldown(triggerKey, nowMs, cooldownMs, lastGlobalTriggerMs, lastTriggerByKey)
@@ -677,6 +735,9 @@ object ButlerEventHub {
         dispatchCreativeReaction(context.applicationContext, triggerKey, eventSummary, directive)
     }
 
+    internal fun shouldEmitHardcodedFallback(hasCustomFallback: Boolean, allowNonAiFallback: Boolean): Boolean =
+        hasCustomFallback || allowNonAiFallback
+
     private fun dispatchCreativeReaction(
         context: Context,
         triggerKey: String,
@@ -686,6 +747,25 @@ object ButlerEventHub {
     ) {
         scope.launch {
             try {
+                if (isAmbientOrTimeTrigger(triggerKey)) {
+                    val nowCheckMs = System.currentTimeMillis()
+                    val defer = shouldDeferForActiveDialogue(
+                        triggerKey = triggerKey,
+                        foregroundPackage = ForegroundAppTracker.currentPackage().orEmpty(),
+                        ownPackage = context.packageName,
+                        hasActiveRun = DaemonClient.hasActiveRun(context),
+                        lastMainDialogueAtMs = DaemonClient.getLastMainDialogueAtMs(context),
+                        nowMs = nowCheckMs
+                    )
+                    if (defer) {
+                        synchronized(lock) {
+                            lastTriggerByKey.remove(triggerKey)
+                            lastGlobalTriggerMs = 0L
+                        }
+                        appendReaction("主线对话刚刚活跃，延迟本轮轻量提醒：$triggerKey")
+                        return@launch
+                    }
+                }
                 appendReaction("命中触发 [$triggerKey]：$eventSummary")
                 val hitCount = runCatching { ButlerActivityTimeline.incrementTriggerCount(context, triggerKey) }.getOrDefault(1)
                 val liveTimeline = runCatching { ButlerActivityTimeline.buildLiveContextBlock(context, triggerKey) }.getOrDefault("")
@@ -695,6 +775,7 @@ object ButlerEventHub {
 
                 // 优先走 OpenClaw Gateway，让 AI 结合 O(1) 实时行为时间线 + 累计犯案次数，自由组合全部 30 个原子积木即兴递进演出！
                 if (gateway.isRunning()) {
+                    gateway.markActivity()
                     val sys = buildString {
                         append(PersonaResolver.buildHeader(persona, context, eventSummary))
                         if (liveTimeline.isNotBlank()) {
@@ -702,12 +783,12 @@ object ButlerEventHub {
                             append(liveTimeline)
                         }
                         if (recentChat.isNotBlank()) {
-                            append("\n\n【近期统一对话上下文（应用/悬浮窗/弹窗互通）】\n")
+                            append("\n\n【主人最近的主线对话与未完剧情（带时间间隔）】\n")
                             append(recentChat)
                         }
                         append("\n\n【管家实时监视自由演出模式（今日第 $hitCount 次）】\n")
                         appendLine("你刚刚通过 0-Token 后台事件感知到了主人的实时动态。你可以**完全自由地组合本机全部原子模块**（如 jarvis_device_media 震动、jarvis_assistant_overlay 悬浮冒泡/恶作剧/吃醋锁、jarvis_ui_inject 顶层交互卡/选择题、jarvis_accessibility_global 回桌面、jarvis_root_system 强制关闭当前摸鱼 App 等）即兴表达抗议、关心、追问或示爱！")
-                        appendLine("核心原则：1) 严禁复读上次相同的弹窗标题或台词；2) 必须结合上方实况时间线（主人具体看了什么、点了什么、上次是不是直接点×关掉弹窗未解释、今天第几次了）自然递进反应；3) 【轻重分级礼仪】日常随口搭话或第1次轻提醒优先用悬浮轻气泡（jarvis_assistant_overlay bubble）不打断主人；第2次及以上或屡次点×不解释时，再升级顶层互动卡（jarvis_ui_inject）/震动/拉回桌面（jarvis_accessibility_global home）/强关娱乐App（jarvis_root_system force-stop）！")
+                        appendLine("核心原则：1) 严禁复读上次相同的弹窗标题或台词；2) 严禁像冷冰冰的整点报时机器一样凭空报时（如“六点十七啦～”“刚过零点，把手机扣下去”）切断前文气氛！若上方有未完的话题或情景剧情，必须先轻轻呼应刚才的剧情/情绪/未完约定，再把时间或熬夜关心柔和地融进去，最后留好方便续接主线的话头；3) 必须结合上方实况时间线（主人具体看了什么、点了什么、上次是不是直接点×关掉弹窗未解释、今天第几次了）自然递进反应；4) 【轻重分级礼仪】日常随口搭话或第1次轻提醒优先用悬浮轻气泡（jarvis_assistant_overlay bubble）不打断主人；第2次及以上或屡次点×不解释时，再升级顶层互动卡（jarvis_ui_inject）/震动/拉回桌面（jarvis_accessibility_global home）/强关娱乐App（jarvis_root_system force-stop）！")
                     }
                     val req = JSONObject()
                         .put("model", "openclaw")
@@ -743,10 +824,15 @@ object ButlerEventHub {
                     }
                 }
 
-                // 兜底快通道：Gateway 未就绪时，优先走调用方提供的可定制兜底（如 AI 可编辑的弹窗模板），否则气泡表达
+                // 兜底快通道：Gateway 未就绪时，仅允许 AI 可定制业务兜底（如未保存文件抢救），默认绝不再弹非 AI 固定模板弹窗刷屏！
                 if (onFallback != null) {
                     onFallback.invoke()
                     appendReaction("已触发可定制兜底弹窗：$eventSummary")
+                    return@launch
+                }
+                val allowHardcoded = shouldEmitHardcodedFallback(false, loadConfig(context).allowNonAiFallbackPopup)
+                if (!allowHardcoded) {
+                    appendReaction("AI 引擎休眠中，已静默跳过（不弹非AI模板弹窗）")
                     return@launch
                 }
                 val fallbackMsg = when {

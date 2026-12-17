@@ -1,5 +1,36 @@
 const bridgeUrl = () => process.env.JARVIS_BRIDGE_URL || "http://127.0.0.1:18791";
 const bridgeToken = () => process.env.JARVIS_BRIDGE_TOKEN || "";
+const daemonUrl = () => process.env.JARVIS_DAEMON_URL || "http://127.0.0.1:18790";
+const daemonToken = () => process.env.JARVIS_DAEMON_TOKEN || "";
+
+async function callDaemonLocalTool(toolName, args, fallbackCapability, risk, requiresApproval) {
+  const token = daemonToken();
+  if (token) {
+    try {
+      const response = await fetch(`${daemonUrl()}/internal/local-tool`, {
+        method: "POST",
+        headers: {
+          "authorization": `Bearer ${token}`,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ tool: toolName, args: args || {} }),
+        signal: AbortSignal.timeout(15_000)
+      });
+      if (response.ok) {
+        const body = await response.json();
+        return {
+          content: [{ type: "text", text: JSON.stringify(body) }],
+          details: body
+        };
+      }
+    } catch {}
+  }
+  if (fallbackCapability) {
+    return callBridge(fallbackCapability, args || {}, risk, requiresApproval);
+  }
+  const errBody = { ok: false, error: "daemon_local_tool_unavailable" };
+  return { content: [{ type: "text", text: JSON.stringify(errBody) }], details: errBody };
+}
 
 async function callBridge(capability, argumentsObject, risk, requiresApproval) {
   const timeoutMs = capability === "runtime.tools"
@@ -50,12 +81,15 @@ function tool(name, label, capability, parameters, risk, requiresApproval) {
     "automation.manage": "Inspect or configure Jarvis's background automations and proactive playful heartbeat. action='status'|'create_rule'|'toggle_rule'|'configure_proactive'|'trigger_proactive'. For create_rule supply title, prompt, optional kind ('CUSTOM_NOTIFICATION'|'PROACTIVE_PLAYFUL'|'BILIBILI_REPLY'|'PIXIV_NEW_WORK'), optional filter (package name or keyword), optional instruction, and enabled (boolean). For configure_proactive supply enabled (boolean), playfulLevel ('off'|'idle'|'anytime'), intervalMinutes (5..720), and optional spookyUri.",
     "companion.memory": "Long-term persona & companion memory store for user preferences, habits, promises, shared episodes (jealousy/coaxing/pranks) and personal facts. action='remember'|'recall'|'list'|'forget'. For 'remember', supply content, optional category ('preference'|'habit'|'promise'|'episode'|'fact'), optional importance (1..5), optional keywords ([string]), and optional workspace. For 'recall', supply query and optional category. For 'forget', supply id.",
     "persona.prompts": "Read or autonomously modify Jarvis's persona prompts, worldBook, and all interactive prompt templates (jealousy lock title/body/reject-feedback/forgive-reply/strike-reply, jealousy threshold, custom trigger & coaxing keywords, prank default title/message, and proactive self-directive). action='get'|'update_persona'|'update_jealousy_prompts'|'update_prank_prompts'|'reset_defaults'.",
+    "persona.policy": "Inspect or adjust live persona behavior policy, decaying mood vector (positive/concern/playfulness/focus/energy), current focus, and relationship intimacy in Daemon's unified stateEngine. action='get'|'update_policy'|'update_state'|'update_mood'|'update_relationship'.",
     "runtime.tools": "List installed CMake, Clang, Ninja, Make, FFmpeg/FFprobe, Python, Git, curl, wget, jq, OpenSSL, SQLite, tar, unzip, zip, Node.js and Rust tools with action=list, install a missing tool via Termux with action=install and tool=<listed id>, or execute a catalogued tool with action=run, tool=<listed id>, args=[literal argument strings], optional workingDirectory and timeoutSeconds. Run requires Full root mode.",
-    "phone.action": "High-level phone workflows for watching/scrolling short videos, sending chat messages, replying to notifications, finding/opening apps by Chinese name, and clipboard operations. action='list_apps'|'open_app'|'scroll_video'|'send_message'|'reply_notification'|'clipboard'. For open_app supply app (e.g. '抖音'|'B站'|'微信'|'QQ' or package name). For scroll_video supply videoAction ('next'|'previous'|'like'|'pause_resume'|'open_comments'), optional app, optional count (1..10), optional watchSeconds (1..20), optional like (boolean). For send_message supply text, optional app, optional contact, optional tapSend (default true). For reply_notification supply text, optional app/package, optional title/contact (uses fast Android RemoteInput inline reply when available, or opens the notification chat window). For clipboard supply clipboardAction ('get'|'set') and optional text.",
+    "phone.action": "High-level phone workflows for watching/scrolling short videos, sending chat messages, replying to notifications, QQ Space posting (qq_post_qzone) and adding QQ friends (qq_add_friend) that NapCat cannot do, finding/opening apps by Chinese name, and clipboard operations. action='list_apps'|'open_app'|'scroll_video'|'send_message'|'reply_notification'|'qq_post_qzone'|'qq_add_friend'|'clipboard'. For qq_post_qzone supply text and optional submit (default true). For qq_add_friend supply account (QQ number/phone/nickname), optional greeting, optional remark, optional submit (default true). For open_app supply app (e.g. '抖音'|'B站'|'微信'|'QQ' or package name). For scroll_video supply videoAction ('next'|'previous'|'like'|'pause_resume'|'open_comments'), optional app, optional count (1..10), optional watchSeconds (1..20), optional like (boolean). For send_message supply text, optional app, optional contact, optional tapSend (default true). For reply_notification supply text, optional app/package, optional title/contact (uses fast Android RemoteInput inline reply when available, or opens the notification chat window). For clipboard supply clipboardAction ('get'|'set') and optional text.",
+    "napcat.qq": "Dedicated low-token NapCat OneBot v11 protocol channel for QQ hosting! Supports natural-language per-target persona takeover (watch_group/watch_user/takeover with persona & roleplayMode), login_status/quick_login, and automatic fallback to Jarvis native notification guard if offline or not logged in. When login_status/quick_login returns isLogin=false or waiting_qrcode, NEVER call jarvis_intent_open to hijack the screen and NEVER use root/runtime tools to inspect webui.json/token files; just configure the watch target/persona and inform the user cleanly. action='status'|'login_status'|'quick_login'|'auto_detect'|'configure'|'enable'|'disable'|'reconnect'|'takeover'|'watch_group'|'unwatch_group'|'watch_user'|'unwatch_user'|'list_groups'|'list_friends'|'get_history'|'send_group'|'send_private'|'poke'.",
     "plugin.manage": "Inspect, generate/install, enable, disable or remove OpenClaw plugins. action='list'|'install_generated'|'install_zip'|'toggle'|'remove'. For install_generated supply id, name, version, description, tools ([tool_name]), source (ES module exporting default { id, name, register(api) }), and optional enabled (default true). For install_zip supply path to local .zip file.",
     "virtual.screen": "Universal live App/Conversation Takeover & background VirtualDisplay (720x1280) controller: call action='takeover_current' (with optional goal, replyImmediately=true) when the user asks to take over the current foreground conversation or app (QQ, WeChat, TIM, Telegram, Xiaohongshu, Douyin, Bilibili, SMS, etc.) without asking for package/chat names — it auto-detects the active window, reads recent context, replies warmly on the foreground chat when staying there, and seamlessly hands off if the user switches away; use action='inspect_current' to inspect the foreground conversation first, or action='start_takeover' for pure background virtual-display takeover; also supports inspect_screen, tap_text, search, auto_browse, watch, stop_takeover, takeover_status. action='status'|'create'|'launch'|'inspect_current'|'takeover_current'|'takeover_here'|'takeover_foreground'|'start_takeover'|'stop_takeover'|'takeover_status'|'inspect_screen'|'tap_text'|'search'|'watch'|'auto_browse'|'stop_auto_browse'|'interact'|'release'.",
     "ui.inject": "Inject a custom interactive UI card/dialog onto the top of the phone screen, read what the user types or clicks inside it, and respond or unlock at your own discretion! action='show'|'respond'|'read'|'close'. Supply title, message, optional style ('normal'|'sweet'|'jealous'|'ghost'|'glitch'|'question'), optional allowInput (default true), inputHint, submitLabel, optional choices ([string]), optional blocking (boolean: prevents closing by tapping outside), optional lockTools (boolean: blocks phone-control tools until you call action='close'), optional autoCloseOnSubmit (boolean), and optional waitForReply (boolean: if true, waits up to timeoutSeconds and returns the user's exact reply text immediately; if false, stays on screen and wakes you up automatically when the user submits a reply!).",
     "root.system": "System-level Root takeover, persistent <10ms root shell pipe, one-shot full permission self-grant (Accessibility, NotificationListener, Overlay, Camera, Microphone, Battery optimization whitelist), and KernelSU/SukiSU/Magisk privilege & watchdog module installer (/data/adb/modules/jarvis_system_privilege). action='status'|'grant_all'|'install_module'|'remove_module'|'fast_exec'. Requires Full root mode.",
+    "system.health": "Inspect phone RAM/Swap/CPU load/thermal vitals, compare selfUsage vs killableCandidates (diagnose/top_processes), and decide autonomously whether to stay put, run trim_memory/cool_down, or stop a runaway non-protected third-party app via force_stop_app/kill_pid/optimize_auto. High RAM (>=86%) or sustained high CPU (>=78%) directly harms Jarvis's own memory retention, responsiveness, and health; protected core/self/NapCat/QQ/foreground processes are strictly blocked. action='status'|'diagnose'|'top_processes'|'trim_memory'|'clean_background'|'cool_down'|'force_stop_app'|'kill_pid'|'optimize_auto'.",
     "social.watchdog": "Standalone social & messaging assistant: (1) summarize_recent: whenever the user says a single sentence asking to summarize recent messages or unread notifications, call this immediately to aggregate and summarize all messages grouped by app and sender; (2) configure_dnd / dnd_status: reads Android system Do-Not-Disturb (Zen Mode / InterruptionFilter) state automatically (followSystemDnd=true by default) and auto-replies politely when system DND is active; (3) read_messages: read live chat screen bubbles (incoming/outgoing) and contact histories; (4) intercept_and_reject / queue_interrogation / trigger_pending_now: send rejection reply and queue next-unlock interrogation. action='status'|'summarize_recent'|'configure_dnd'|'dnd_status'|'configure'|'read_messages'|'intercept_and_reject'|'queue_interrogation'|'trigger_pending_now'.",
     "app.settings": "Read or automatically update ANY Jarvis app setting based on the user's natural-language intent (theme modeOverride 'follow'|'light'|'dark', restrictionMode, commandChannelEnabled, commandPrefix, deepThinkingEnabled, reasoningEffort, modelName, modelBaseUrl, modelChain, deepThinkingModel, visionModel, visionBaseUrl, mentorPrompt, worldBook, floatingEnabled, floatingSizeDp, floatingShape, avatarHideSeconds, doubleGesture, doubleTask, tripleGesture, tripleTask, accessibilityAutoConnect, remoteDeviceControl, followSystemDnd, dndReplyTemplate, dndUseAiPersona). API keys are strictly protected and can NEVER be read or modified by this tool. action='get'|'update'.",
     "skill.handbook": "Consult the built-in 8-chapter 'Jarvis Phone Mastery & Creative Playbook' (action='toc'|'read') to discover advanced multi-tool combos and phone workflows, AND permanently save brand-new creative workflows you invent yourself (action='learn_skill'|'list_learned'|'forget_skill') so your capabilities continuously evolve!",
@@ -114,9 +148,9 @@ export default {
         timeoutSeconds: { type: "integer", minimum: 1, maximum: 120 }
       }
     }, "HIGH", false), { name: "jarvis_runtime_tools" });
-    api.registerTool(() => tool("jarvis_phone_action", "Jarvis Phone Video, Messaging & App Workflow", "phone.action", {
+    api.registerTool(() => tool("jarvis_phone_action", "Jarvis Phone Video, Messaging, Qzone & QQ Native Workflows", "phone.action", {
       type: "object", additionalProperties: true, required: ["action"], properties: {
-        action: { type: "string", enum: ["list_apps", "open_app", "scroll_video", "send_message", "reply_notification", "clipboard"] },
+        action: { type: "string", enum: ["list_apps", "open_app", "scroll_video", "send_message", "reply_notification", "qq_post_qzone", "qq_add_friend", "clipboard"] },
         query: { type: "string", maxLength: 200 },
         app: { type: "string", maxLength: 200 },
         package: { type: "string", maxLength: 150 },
@@ -124,6 +158,11 @@ export default {
         title: { type: "string", maxLength: 200 },
         key: { type: "string", maxLength: 300 },
         text: { type: "string", maxLength: 4000 },
+        account: { type: "string", maxLength: 120 },
+        greeting: { type: "string", maxLength: 300 },
+        remark: { type: "string", maxLength: 120 },
+        submit: { type: "boolean" },
+        useVirtualDisplay: { type: "boolean" },
         tapSend: { type: "boolean" },
         videoAction: { type: "string", enum: ["next", "previous", "like", "pause_resume", "open_comments"] },
         count: { type: "integer", minimum: 1, maximum: 10 },
@@ -132,6 +171,34 @@ export default {
         clipboardAction: { type: "string", enum: ["get", "set"] }
       }
     }, "HIGH", false), { name: "jarvis_phone_action" });
+    api.registerTool(() => tool("jarvis_napcat_qq", "Jarvis NapCat Low-Token Dedicated QQ Hosting Bridge", "napcat.qq", {
+      type: "object", additionalProperties: true, required: ["action"], properties: {
+        action: { type: "string", enum: ["status", "login_status", "quick_login", "auto_detect", "configure", "enable", "disable", "reconnect", "takeover", "watch_group", "unwatch_group", "watch_user", "unwatch_user", "list_groups", "list_friends", "get_history", "send_group", "send_private", "poke"] },
+        enabled: { type: "boolean" },
+        type: { type: "string", enum: ["group", "private", "user"] },
+        uin: { type: "string", maxLength: 32 },
+        group: { type: "string", maxLength: 120 },
+        user: { type: "string", maxLength: 120 },
+        target: { type: "string", maxLength: 120 },
+        text: { type: "string", maxLength: 4000 },
+        persona: { type: "string", maxLength: 800 },
+        style: { type: "string", maxLength: 800 },
+        roleplayMode: { type: "boolean" },
+        goal: { type: "string", maxLength: 400 },
+        replyOnlyWhenMentioned: { type: "boolean" },
+        clearPersona: { type: "boolean" },
+        count: { type: "integer", minimum: 1, maximum: 30 },
+        watchedGroups: { type: "array", maxItems: 50, items: { type: "string", maxLength: 40 } },
+        watchedUsers: { type: "array", maxItems: 50, items: { type: "string", maxLength: 40 } },
+        allowAllPrivate: { type: "boolean" },
+        replyOnlyWhenMentionedInGroup: { type: "boolean" },
+        debounceMs: { type: "integer", minimum: 0, maximum: 15000 },
+        cooldownSeconds: { type: "integer", minimum: 1, maximum: 600 },
+        minDelaySeconds: { type: "integer", minimum: 0, maximum: 30 },
+        maxDelaySeconds: { type: "integer", minimum: 0, maximum: 60 },
+        autoFallbackToNative: { type: "boolean" }
+      }
+    }, "MEDIUM", false), { name: "jarvis_napcat_qq" });
     api.registerTool(() => tool("jarvis_plugin_manage", "Jarvis OpenClaw Plugin Manager", "plugin.manage", {
       type: "object", additionalProperties: true, required: ["action"], properties: {
         action: { type: "string", enum: ["list", "install_generated", "install_zip", "toggle", "remove"] },
@@ -156,6 +223,7 @@ export default {
         intervalSeconds: { type: "integer", minimum: 3, maximum: 60 },
         durationMinutes: { type: "integer", minimum: 1, maximum: 1440 },
         createRule: { type: "boolean" },
+        visionForImages: { type: "boolean" },
         channel: { type: "string", maxLength: 80 },
         mode: { type: "string", maxLength: 40 },
         replyImmediately: { type: "boolean" },
@@ -206,6 +274,15 @@ export default {
         timeoutMs: { type: "integer", minimum: 500, maximum: 30000 }
       }
     }, "HIGH", false), { name: "jarvis_root_system" });
+    api.registerTool(() => tool("jarvis_system_health", "Jarvis System RAM/CPU/Thermal Vitals & Smart Self-Care", "system.health", {
+      type: "object", additionalProperties: true, required: ["action"], properties: {
+        action: { type: "string", enum: ["status", "diagnose", "top_processes", "trim_memory", "clean_background", "cool_down", "force_stop_app", "kill_pid", "optimize_auto"] },
+        package: { type: "string", maxLength: 150 },
+        pid: { type: "integer", minimum: 1 },
+        allowForceStop: { type: "boolean" },
+        maxKills: { type: "integer", minimum: 0, maximum: 2 }
+      }
+    }, "MEDIUM", false), { name: "jarvis_system_health" });
     api.registerTool(() => tool("jarvis_social_watchdog", "Jarvis Social Message Summary, DND Auto-Reply & Watchdog", "social.watchdog", {
       type: "object", additionalProperties: true, required: ["action"], properties: {
         action: { type: "string", enum: ["status", "summarize_recent", "configure_dnd", "dnd_status", "configure", "read_messages", "intercept_and_reject", "queue_interrogation", "trigger_pending_now"] },
@@ -290,6 +367,8 @@ export default {
         watchLateNight: { type: "boolean" },
         watchVipNotifications: { type: "boolean" },
         watchUnlockGreet: { type: "boolean" },
+        watchPowerEvents: { type: "boolean" },
+        allowNonAiFallbackPopup: { type: "boolean" },
         overuseMinutes: { type: "integer", minimum: 1, maximum: 240 },
         cooldownMinutes: { type: "integer", minimum: 1, maximum: 240 },
         id: { type: "string", maxLength: 64 },
@@ -309,16 +388,20 @@ export default {
         limit: { type: "integer", minimum: 1, maximum: 60 }
       }
     }, "MEDIUM", false), { name: "jarvis_butler_hub" });
-    api.registerTool(() => tool("jarvis_chat_guard", "Jarvis 24h Real-Time Group/DM Auto-Reply Guard & Root Keep-Alive", "chat.guard", {
+    api.registerTool(() => tool("jarvis_chat_guard", "Jarvis 24h Universal App Auto-Reply Guard & Root Keep-Alive", "chat.guard", {
       type: "object", additionalProperties: true, required: ["action"], properties: {
-        action: { type: "string", enum: ["status", "configure", "add_chat", "remove_chat", "keepalive"] },
+        action: { type: "string", enum: ["status", "enable", "disable", "configure", "add_chat", "remove_chat", "keepalive"] },
         enabled: { type: "boolean" },
         chat: { type: "string", maxLength: 120 },
         watchedChats: { type: "array", maxItems: 30, items: { type: "string", maxLength: 120 } },
+        watchedPackages: { type: "array", maxItems: 30, items: { type: "string", maxLength: 120 } },
         replyOnlyWhenMentioned: { type: "boolean" },
         minDelaySeconds: { type: "integer", minimum: 0, maximum: 30 },
         maxDelaySeconds: { type: "integer", minimum: 0, maximum: 60 },
         cooldownSeconds: { type: "integer", minimum: 3, maximum: 600 },
+        debounceMs: { type: "integer", minimum: 0, maximum: 15000 },
+        lowTokenDirectModel: { type: "boolean" },
+        guardModelName: { type: "string", maxLength: 120 },
         useVirtualFallback: { type: "boolean" },
         customStyle: { type: "string", maxLength: 500 }
       }
@@ -391,19 +474,42 @@ export default {
         directive: { type: "string", maxLength: 500 }
       }
     }, "MEDIUM", false), { name: "jarvis_automation_manage" });
-    api.registerTool(() => tool("jarvis_companion_memory", "Jarvis Companion Long-Term Memory", "companion.memory", {
-      type: "object", additionalProperties: true, required: ["action"], properties: {
-        action: { type: "string", enum: ["remember", "recall", "list", "forget"] },
-        id: { type: "string", maxLength: 120 },
-        workspace: { type: "string", maxLength: 120 },
-        category: { type: "string", enum: ["preference", "habit", "promise", "episode", "fact"] },
-        content: { type: "string", maxLength: 600 },
-        query: { type: "string", maxLength: 300 },
-        keywords: { type: "array", maxItems: 16, items: { type: "string", maxLength: 40 } },
-        importance: { type: "integer", minimum: 1, maximum: 5 },
-        limit: { type: "integer", minimum: 1, maximum: 50 }
-      }
-    }, "LOW", false), { name: "jarvis_companion_memory" });
+    api.registerTool(() => ({
+      name: "jarvis_companion_memory",
+      label: "Jarvis Companion Long-Term Memory",
+      description: "Jarvis unified Daemon L4 long-term memory (remember/recall/list/update/forget). Reads and writes directly into Daemon's memory_engine so recalled memories, importance, conflict superseding, and time/access decay sync immediately with every turn and UI.",
+      parameters: {
+        type: "object", additionalProperties: true, required: ["action"], properties: {
+          action: { type: "string", enum: ["remember", "recall", "list", "update", "forget"] },
+          id: { type: "string", maxLength: 120 },
+          workspace: { type: "string", maxLength: 120 },
+          type: { type: "string", enum: ["preference", "habit", "promise", "episode", "fact", "semantic", "episodic", "procedural", "relationship"] },
+          category: { type: "string", enum: ["preference", "habit", "promise", "episode", "fact", "semantic", "episodic", "procedural", "relationship"] },
+          content: { type: "string", maxLength: 600 },
+          query: { type: "string", maxLength: 300 },
+          keywords: { type: "array", maxItems: 16, items: { type: "string", maxLength: 40 } },
+          importance: { type: "integer", minimum: 1, maximum: 5 },
+          limit: { type: "integer", minimum: 1, maximum: 50 }
+        }
+      },
+      execute: async (_toolCallId, args) => callDaemonLocalTool("jarvis_companion_memory", args, "companion.memory", "LOW", false)
+    }), { name: "jarvis_companion_memory" });
+    api.registerTool(() => ({
+      name: "jarvis_persona_policy",
+      label: "Jarvis Live Mood, Relationship & Behavior Policy",
+      description: "Read or update live persona behavior policy, decaying mood vector, active focus, and relationship intimacy in Daemon's unified stateEngine. action='get'|'update_policy'|'update_state'|'update_mood'|'update_relationship'.",
+      parameters: {
+        type: "object", additionalProperties: true, required: ["action"], properties: {
+          action: { type: "string", enum: ["get", "update_policy", "update_state", "update_mood", "update_relationship"] },
+          patch: { type: "object", additionalProperties: true },
+          mood: { type: "object", additionalProperties: { type: "number" } },
+          relationship: { type: "object", additionalProperties: true },
+          currentFocus: { type: "string", maxLength: 160 },
+          reason: { type: "string", maxLength: 120 }
+        }
+      },
+      execute: async (_toolCallId, args) => callDaemonLocalTool("jarvis_persona_policy", args, null, "LOW", false)
+    }), { name: "jarvis_persona_policy" });
     api.registerTool(() => tool("jarvis_persona_prompts", "Jarvis Persona & Interactive Prompts Customizer", "persona.prompts", {
       type: "object", additionalProperties: true, required: ["action"], properties: {
         action: { type: "string", enum: ["get", "update_persona", "update_jealousy_prompts", "update_prank_prompts", "reset_defaults"] },
@@ -471,33 +577,44 @@ export default {
         limit: { type: "integer", minimum: 1, maximum: 100 }
       }
     }, "LOW", false), { name: "jarvis_cognitive_runtime" });
-    api.registerTool(() => tool("jarvis_workspace", "Jarvis Autonomous Workspace & Turf Manager", "workspace.manage", {
-      type: "object", additionalProperties: true, required: ["action"], properties: {
-        action: { type: "string", enum: ["status", "list", "create", "update", "archive", "unarchive", "delete", "switch", "move_conversation", "rename_conversation", "archive_conversation", "unarchive_conversation", "delete_conversation", "list_files", "read_file", "write_file", "delete_file"] },
-        name: { type: "string", maxLength: 40 },
-        newName: { type: "string", maxLength: 40 },
-        workspace: { type: "string", maxLength: 40 },
-        description: { type: "string", maxLength: 240 },
-        useGlobalPersona: { type: "boolean" },
-        mentorPrompt: { type: "string", maxLength: 16000 },
-        worldBook: { type: "string", maxLength: 16000 },
-        switchTo: { type: "boolean" },
-        upsert: { type: "boolean" },
-        initialNoteTitle: { type: "string", maxLength: 120 },
-        initialNoteContent: { type: "string", maxLength: 16000 },
-        moveConversationsTo: { type: "string", maxLength: 40 },
-        deleteFiles: { type: "boolean" },
-        conversationId: { type: "string", maxLength: 80 },
-        targetWorkspace: { type: "string", maxLength: 40 },
-        createIfMissing: { type: "boolean" },
-        title: { type: "string", maxLength: 60 },
-        path: { type: "string", maxLength: 160 },
-        content: { type: "string", maxLength: 65536 },
-        append: { type: "boolean" },
-        source: { type: "string", enum: ["", "turf", "bound_dir"] },
-        limit: { type: "integer", minimum: 1, maximum: 100 }
+    api.registerTool(() => ({
+      name: "jarvis_workspace",
+      label: "Jarvis Autonomous Workspace & Turf Manager",
+      description: "Jarvis unified Daemon workspace, session, and turf file manager (list/create/update/archive/delete/switch/move_conversation/list_files/read_file/write_file/delete_file). Uses Daemon's unified store so Web UI and prompts sync immediately; delegates to Android bridge when reading external SAF source='bound_dir'.",
+      parameters: {
+        type: "object", additionalProperties: true, required: ["action"], properties: {
+          action: { type: "string", enum: ["status", "list", "create", "upsert", "update", "archive", "unarchive", "delete", "switch", "move_conversation", "rename_conversation", "archive_conversation", "unarchive_conversation", "delete_conversation", "list_files", "read_file", "write_file", "delete_file"] },
+          name: { type: "string", maxLength: 40 },
+          newName: { type: "string", maxLength: 40 },
+          workspace: { type: "string", maxLength: 40 },
+          description: { type: "string", maxLength: 240 },
+          useGlobalPersona: { type: "boolean" },
+          mentorPrompt: { type: "string", maxLength: 16000 },
+          worldBook: { type: "string", maxLength: 16000 },
+          switchTo: { type: "boolean" },
+          upsert: { type: "boolean" },
+          initialNoteTitle: { type: "string", maxLength: 120 },
+          initialNoteContent: { type: "string", maxLength: 16000 },
+          moveConversationsTo: { type: "string", maxLength: 40 },
+          deleteFiles: { type: "boolean" },
+          conversationId: { type: "string", maxLength: 80 },
+          targetWorkspace: { type: "string", maxLength: 40 },
+          createIfMissing: { type: "boolean" },
+          title: { type: "string", maxLength: 60 },
+          path: { type: "string", maxLength: 160 },
+          content: { type: "string", maxLength: 65536 },
+          append: { type: "boolean" },
+          source: { type: "string", enum: ["", "turf", "bound_dir"] },
+          limit: { type: "integer", minimum: 1, maximum: 100 }
+        }
+      },
+      execute: async (_toolCallId, args) => {
+        if (String(args?.source || "").toLowerCase() === "bound_dir") {
+          return callBridge("workspace.manage", args || {}, "LOW", false);
+        }
+        return callDaemonLocalTool("jarvis_workspace", args, "workspace.manage", "LOW", false);
       }
-    }, "LOW", false), { name: "jarvis_workspace" });
+    }), { name: "jarvis_workspace" });
     api.registerTool(() => tool("jarvis_root_exec", "Jarvis Root Exec", "root.exec", {
       type: "object", additionalProperties: true, required: ["command"], properties: {
         command: { type: "string", minLength: 1, maxLength: 2000 }

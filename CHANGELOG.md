@@ -1,5 +1,15 @@
 # Jarvis changelog
 
+## 0.0.18
+
+### Companion Routing, Continuity, QQ Hybrid Hosting & Bundled Skills
+- **OpenClaw Smart Chat/Action Split (`turn-router.mjs`)**: Keeps OpenClaw enabled while automatically splitting each turn into `chat_only` (fast direct LLM), `action_only` (OpenClaw), or `mixed` (fast Phase 1 reply + Phase 2 `openclaw_action` execution), with a `smartSplitEnabled` toggle in Web Console Settings.
+- **Plot & Time-Reminder Continuity**: Separates unilateral ambient bubbles/proactive/scheduler reminders from main-plot history in `context-builder.mjs` and `ChatView.mjs` (`.msg.ambient-note`), defers idle/late-night reminders during active dialogue (`ButlerEventHub.shouldDeferForActiveDialogue` / `ProactiveAssistantManager`), clears stale foreground app state when returning to Jarvis, and delays due scheduled runs while streaming.
+- **QQ Hybrid Hosting & Anti-Risk-Control (`NapCatOneBotBridge`)**: Dedicated NapCat OneBot QQ channel with real online tracking, 30-min offline-flap circuit breaker, 10-min login rate limit, VPN guard, 90s warmup quiet window, global outbound rate limits, and mutual exclusion against QQ virtual-display takeover.
+- **System Health & Memory Stability**: Added `SystemHealthManager` + `system-health-care` skill for RAM/CPU load awareness and safe memory trimming, raised OpenClaw `NODE_OPTIONS` heap limit (`512 MB`) to eliminate OOM crash loops, and hardened workspace file tool schemas/alias normalization (`invalid_path` fix).
+- **Simplified 3-Tab Web UI & Landscape Polish**: Streamlined Web Console to `对话 / 伴侣 / 设置` with read-only Memory & Workspace viewers inside Companion and responsive phone-landscape layout.
+- **Complete Bundled Skills & Runtime Sync**: Updated `BootstrapController.installAndroidCompatibility()` to recursively sync all bundled `openclaw/overrides` (including `anti-stall-progression`, `credit-claiming-praise`, `qq-hybrid-hosting`, `system-health-care`, `jarvis-plugin`, and `fs-safe` Android compatibility patches) alongside the embedded Node 24.18 + OpenClaw 2026.9.7 runtime.
+
 ## 0.0.17
 
 ### Runtime, Companion & Automation Upgrades

@@ -78,6 +78,8 @@ class MainActivity : ComponentActivity() {
 
     @Volatile private var topInsetDp = 0
     @Volatile private var bottomInsetDp = 0
+    @Volatile private var leftInsetDp = 0
+    @Volatile private var rightInsetDp = 0
     @Volatile private var pendingQuickTask: String? = null
     @Volatile private var pendingMicStartAfterPermission = false
     @Volatile private var lastVoiceLevelEmitMs = 0L
@@ -250,6 +252,8 @@ class MainActivity : ComponentActivity() {
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
             topInsetDp = (bars.top / density).roundToInt()
             bottomInsetDp = (bars.bottom / density).roundToInt()
+            leftInsetDp = (bars.left / density).roundToInt()
+            rightInsetDp = (bars.right / density).roundToInt()
             injectInsetsCss()
             insets
         }
@@ -276,6 +280,21 @@ class MainActivity : ComponentActivity() {
         if (manager.autoConnect && !manager.isEnabled()) {
             Thread { manager.connectWithRoot() }.apply { isDaemon = true; start() }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val isDark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !isDark
+            isAppearanceLightNavigationBars = !isDark
+        }
+        ViewCompat.requestApplyInsets(window.decorView)
+        injectInsetsCss()
+        dispatchJsEvent(
+            "jarvis:orientation",
+            JSONObject().put("landscape", newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE)
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -466,7 +485,12 @@ class MainActivity : ComponentActivity() {
     private fun injectInsetsCss() {
         val top = topInsetDp
         val bottom = bottomInsetDp
-        val js = "document.documentElement.style.setProperty('--safe-top','${top}px');document.documentElement.style.setProperty('--safe-bottom','${bottom}px');"
+        val left = leftInsetDp
+        val right = rightInsetDp
+        val js = "document.documentElement.style.setProperty('--safe-top','${top}px');" +
+            "document.documentElement.style.setProperty('--safe-bottom','${bottom}px');" +
+            "document.documentElement.style.setProperty('--safe-left','${left}px');" +
+            "document.documentElement.style.setProperty('--safe-right','${right}px');"
         runOnUiThread {
             if (this::webView.isInitialized) webView.evaluateJavascript(js, null)
         }
@@ -804,7 +828,12 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun getThemeInset(): String =
-            JSONObject().put("top", topInsetDp).put("bottom", bottomInsetDp).toString()
+            JSONObject()
+                .put("top", topInsetDp)
+                .put("bottom", bottomInsetDp)
+                .put("left", leftInsetDp)
+                .put("right", rightInsetDp)
+                .toString()
     }
 
     companion object {

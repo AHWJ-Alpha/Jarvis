@@ -20,6 +20,16 @@ data class DeviceFacts(
     val screenOn: Boolean = true,
     val keyguardLocked: Boolean = false,
     val inCall: Boolean = false,
+    val ramTotalMb: Long = -1L,
+    val ramAvailableMb: Long = -1L,
+    val ramUsedPercent: Int = -1,
+    val swapUsedMb: Long = 0L,
+    val lowMemory: Boolean = false,
+    val memoryPressure: String = "unknown",
+    val cpuCores: Int = 0,
+    val cpuUsagePercent: Int = -1,
+    val cpuPressure: String = "unknown",
+    val healthLevel: String = "unknown",
     val updatedAt: Long = 0L
 ) {
     fun isStale(nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long = 180_000L): Boolean =
@@ -33,6 +43,16 @@ data class DeviceFacts(
         .put("screenOn", screenOn)
         .put("keyguardLocked", keyguardLocked)
         .put("inCall", inCall)
+        .put("ramTotalMb", ramTotalMb)
+        .put("ramAvailableMb", ramAvailableMb)
+        .put("ramUsedPercent", ramUsedPercent)
+        .put("swapUsedMb", swapUsedMb)
+        .put("lowMemory", lowMemory)
+        .put("memoryPressure", memoryPressure)
+        .put("cpuCores", cpuCores)
+        .put("cpuUsagePercent", cpuUsagePercent)
+        .put("cpuPressure", cpuPressure)
+        .put("healthLevel", healthLevel)
         .put("updatedAt", updatedAt)
         .put("stale", isStale(nowMs))
 }
@@ -270,6 +290,10 @@ object CognitiveWorldModel {
         val am = runCatching { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
         val inCall = am != null && (am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION)
 
+        val vitals = runCatching {
+            SystemHealthManager.sampleVitals(context, tempC, thermal, allowQuickCpuWindow = false)
+        }.getOrNull()
+
         synchronized(lock) {
             ensureLoadedLocked(context)
             device = DeviceFacts(
@@ -280,10 +304,32 @@ object CognitiveWorldModel {
                 screenOn = screenOn,
                 keyguardLocked = locked,
                 inCall = inCall,
+                ramTotalMb = vitals?.ramTotalMb ?: -1L,
+                ramAvailableMb = vitals?.ramAvailableMb ?: -1L,
+                ramUsedPercent = vitals?.ramUsedPercent ?: -1,
+                swapUsedMb = vitals?.swapUsedMb ?: 0L,
+                lowMemory = vitals?.lowMemory ?: false,
+                memoryPressure = vitals?.memoryPressure ?: "unknown",
+                cpuCores = vitals?.cpuCores ?: 0,
+                cpuUsagePercent = vitals?.cpuUsagePercent ?: -1,
+                cpuPressure = vitals?.cpuPressure ?: "unknown",
+                healthLevel = vitals?.healthLevel ?: "unknown",
                 updatedAt = nowMs
             )
-            if (pct in 0..100) {
-                mood = mood.copy(energy = pct / 100.0, updatedAt = nowMs).clamped(nowMs)
+            var nextEnergy = if (pct in 0..100) pct / 100.0 else mood.energy
+            var nextConcern = mood.concern
+            when (device.healthLevel) {
+                "critical" -> {
+                    nextEnergy = minOf(nextEnergy, 0.30)
+                    nextConcern = maxOf(nextConcern, 0.70)
+                }
+                "danger" -> {
+                    nextEnergy = minOf(nextEnergy, 0.45)
+                    nextConcern = maxOf(nextConcern, 0.55)
+                }
+            }
+            if (pct in 0..100 || device.healthLevel in setOf("critical", "danger")) {
+                mood = mood.copy(energy = nextEnergy, concern = nextConcern, updatedAt = nowMs).clamped(nowMs)
             }
             persistLocked(context, force = false, nowMs = nowMs)
             return device

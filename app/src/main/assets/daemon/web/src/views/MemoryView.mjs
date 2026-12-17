@@ -1,119 +1,104 @@
 import { html, useState } from "../../vendor/preact-htm.mjs";
-import { apiFetch } from "../api.mjs";
-import { refreshMemories, showToast } from "../store.mjs";
 
-const TYPES = ["fact", "preference", "habit", "promise", "episode", "semantic", "episodic", "procedural"];
+const TYPE_LABELS = {
+  preference: "偏好",
+  habit: "习惯",
+  promise: "约定",
+  fact: "事实",
+  episode: "经历",
+  episodic: "经历",
+  semantic: "认知",
+  procedural: "方法"
+};
 
-export function MemoryView({ state }) {
+const FILTER_OPTIONS = [
+  { key: "", label: "全部" },
+  { key: "preference", label: "偏好" },
+  { key: "habit", label: "习惯" },
+  { key: "promise", label: "约定" },
+  { key: "fact", label: "事实" },
+  { key: "episode", label: "经历" }
+];
+
+function formatShortDate(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "";
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${m}-${day}`;
+}
+
+export function MemoryView({ state, embedded = false }) {
   const [query, setQuery] = useState("");
-  const [wsFilter, setWsFilter] = useState("*");
   const [typeFilter, setTypeFilter] = useState("");
-  const [newContent, setNewContent] = useState("");
-  const [newType, setNewType] = useState("fact");
-  const [newWs, setNewWs] = useState("*");
-  const [newImportance, setNewImportance] = useState(3);
 
-  const filtered = state.memories.filter((m) => {
-    if (wsFilter !== "*" && m.workspace !== "*" && m.workspace !== wsFilter) return false;
-    if (typeFilter && m.type !== typeFilter) return false;
-    if (query.trim() && !String(m.content || "").toLowerCase().includes(query.trim().toLowerCase())) return false;
+  const activeMemories = (state.memories || []).filter((m) => m.status !== "superseded");
+  const filtered = activeMemories.filter((m) => {
+    if (typeFilter === "episode") {
+      if (m.type !== "episode" && m.type !== "episodic") return false;
+    } else if (typeFilter && m.type !== typeFilter) {
+      return false;
+    }
+    if (query.trim() && !String(m.content || "").toLowerCase().includes(query.trim().toLowerCase())) {
+      return false;
+    }
     return true;
   });
 
-  async function onAdd(e) {
-    e.preventDefault();
-    if (!newContent.trim()) return;
-    await apiFetch("/api/memories", {
-      method: "POST",
-      body: {
-        content: newContent.trim(),
-        type: newType,
-        workspace: newWs,
-        importance: Number(newImportance) || 3,
-        source: "manual"
-      }
-    });
-    setNewContent("");
-    await refreshMemories();
-    showToast("记忆已写入（同工作区冲突旧条目将自动标为已替代）");
-  }
-
-  async function onRestore(id) {
-    await apiFetch(`/api/memories/${encodeURIComponent(id)}`, { method: "PATCH", body: { status: "active" } });
-    await refreshMemories();
-    showToast("记忆已恢复为生效态");
-  }
-
-  async function onDelete(id) {
-    await apiFetch(`/api/memories/${encodeURIComponent(id)}`, { method: "DELETE" });
-    await refreshMemories();
-    showToast("记忆已移除");
-  }
-
-  return html`
-    <div class="scroll-pane">
-      <form class="card" onSubmit=${onAdd}>
-        <div class="card-title">L4 分层记忆库（${filtered.length} 条）</div>
-        <textarea class="textarea" placeholder="新增一条长期记忆（例：主人周末喜欢晚起，上午 10 点前尽量不主动响铃）" value=${newContent} onInput=${(e) => setNewContent(e.target.value)}></textarea>
-        <div class="row">
-          <select class="select" style="width:auto;" value=${newType} onChange=${(e) => setNewType(e.target.value)}>
-            ${TYPES.map((t) => html`<option key=${t} value=${t}>${t}</option>`)}
-          </select>
-          <select class="select" style="width:auto;" value=${newWs} onChange=${(e) => setNewWs(e.target.value)}>
-            <option value="*">全局共享 (*)</option>
-            ${state.workspaces.map((w) => html`<option key=${w.name} value=${w.name}>${w.name}</option>`)}
-          </select>
-          <select class="select" style="width:auto;" value=${newImportance} onChange=${(e) => setNewImportance(Number(e.target.value))}>
-            ${[1, 2, 3, 4, 5].map((n) => html`<option key=${n} value=${n}>重要度 ${n}</option>`)}
-          </select>
-          <span class="spacer"></span>
-          <button class="btn primary" type="submit" disabled=${!newContent.trim()}>写入记忆</button>
-        </div>
-      </form>
+  const body = html`
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="readonly-note">
+        <strong>AI 自动记忆 · 只读查看</strong>
+        <span class="muted">对话中自动记住并整理关于你的信息，无需手动填写。</span>
+      </div>
 
       <div class="card">
-        <div class="row">
-          <input class="input" style="flex:1;min-width:160px;" placeholder="搜索记忆内容..." value=${query} onInput=${(e) => setQuery(e.target.value)} />
-          <select class="select" style="width:auto;" value=${wsFilter} onChange=${(e) => setWsFilter(e.target.value)}>
-            <option value="*">全部工作区</option>
-            ${state.workspaces.map((w) => html`<option key=${w.name} value=${w.name}>${w.name}</option>`)}
-          </select>
-          <select class="select" style="width:auto;" value=${typeFilter} onChange=${(e) => setTypeFilter(e.target.value)}>
-            <option value="">全部类型</option>
-            ${TYPES.map((t) => html`<option key=${t} value=${t}>${t}</option>`)}
-          </select>
-          <label class="row muted" style="cursor:pointer;">
-            <input
-              type="checkbox"
-              checked=${state.includeSuperseded}
-              onChange=${(e) => refreshMemories(e.target.checked)}
-            />
-            <span>显示已替代冲突记忆</span>
-          </label>
+        <div class="card-title">
+          <span>她记住的事</span>
+          <span class="chip accent">${filtered.length} 条</span>
         </div>
 
-        <div style="display:flex;flex-direction:column;gap:8px;">
-          ${filtered.map((m) => html`
-            <div key=${m.id} class="card" style="padding:10px;background:var(--bg-soft);">
-              <div class="row">
-                <span class="chip accent">${m.type}</span>
-                <span class="chip">${m.workspace}</span>
-                <span class="chip">★${m.importance}</span>
-                <span class="chip ${m.status === "superseded" ? "amber" : "green"}">
-                  ${m.status === "superseded" ? `已被替代 → ${m.supersededBy || ""}` : "生效中"}
-                </span>
-                <span class="muted">${m.source || "unknown"}</span>
-                <span class="spacer"></span>
-                ${m.status === "superseded" ? html`
-                  <button class="btn sm" onClick=${() => onRestore(m.id)}>恢复</button>
-                ` : null}
-                <button class="btn sm danger" onClick=${() => onDelete(m.id)}>遗忘</button>
-              </div>
-              <div style="white-space:pre-wrap;">${m.content}</div>
-            </div>
+        <input
+          class="input"
+          placeholder="搜索她记住的内容..."
+          value=${query}
+          onInput=${(e) => setQuery(e.target.value)}
+        />
+
+        <div class="row">
+          ${FILTER_OPTIONS.map((opt) => html`
+            <button
+              key=${opt.key || "all"}
+              type="button"
+              class="btn sm ${typeFilter === opt.key ? "primary" : ""}"
+              onClick=${() => setTypeFilter(opt.key)}
+            >${opt.label}</button>
           `)}
         </div>
+
+        ${filtered.length === 0 ? html`
+          <div class="empty-hint">还没有记下长期记忆，多聊几句她会自动记住你的习惯和偏好。</div>
+        ` : html`
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            ${filtered.map((m) => {
+              const dateLabel = formatShortDate(m.updatedAt || m.createdAt);
+              return html`
+                <div key=${m.id} class="memory-item">
+                  <div class="row" style="justify-content:space-between;">
+                    <span class="chip accent">${TYPE_LABELS[m.type] || "记忆"}</span>
+                    ${dateLabel ? html`<span class="muted">${dateLabel}</span>` : null}
+                  </div>
+                  <div style="white-space:pre-wrap;">${m.content}</div>
+                </div>
+              `;
+            })}
+          </div>
+        `}
       </div>
     </div>
   `;
+
+  if (embedded) return body;
+  return html`<div class="scroll-pane">${body}</div>`;
 }

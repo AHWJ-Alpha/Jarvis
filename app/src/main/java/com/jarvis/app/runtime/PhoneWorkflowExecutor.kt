@@ -31,6 +31,8 @@ class PhoneWorkflowExecutor(private val context: Context) {
             "scroll_video", "watch_video" -> scrollVideo(arguments)
             "send_message" -> sendMessage(arguments)
             "reply_notification" -> replyNotification(arguments)
+            "qq_post_qzone" -> postQqQzone(arguments)
+            "qq_add_friend" -> addQqFriend(arguments)
             "clipboard" -> handleClipboard(arguments)
             else -> CapabilityResult(false, "未知的 phone.action：$action")
         }
@@ -469,6 +471,346 @@ class PhoneWorkflowExecutor(private val context: Context) {
         }
     }
 
+    /**
+     * 原生 QQ 空间发说说（弥补 NapCat OneBot 协议不支持 QQ 空间发帖的短板）：
+     * 自动打开 QQ -> 动态 -> 好友动态 -> 写说说 -> 填入正文 -> 点击发表（支持 WebView/H5 OCR 兜底）。
+     */
+    private fun postQqQzone(arguments: JSONObject): CapabilityResult {
+        val text = arguments.optString("text", arguments.optString("content", "")).trim()
+        if (text.isBlank() || text.length > 2000) {
+            return CapabilityResult(false, "qq_post_qzone 需要提供 1~2000 字的说说正文（text）")
+        }
+        if (AccessibilityController.service == null) {
+            return CapabilityResult(false, "发 QQ 空间说说需要启用 Jarvis 无障碍服务")
+        }
+        val submit = arguments.optBoolean("submit", true)
+        val screenH = context.resources.displayMetrics.heightPixels.coerceAtLeast(1280)
+        val steps = mutableListOf<String>()
+
+        if (ForegroundAppTracker.currentPackage() != QQ_PACKAGE) {
+            val openRes = DeviceCapabilityBridge(context).execute(
+                CapabilityRequest("app.launch", JSONObject().put("package", QQ_PACKAGE).put("forceForeground", true), CapabilityRisk.MEDIUM, false)
+            )
+            if (!openRes.ok) return openRes
+            steps += "启动QQ"
+            Thread.sleep(1200)
+        }
+
+        fun isOnComposePage(): Boolean =
+            hasEditableField(listOf("说点什么", "此刻", "新鲜事", "分享")) ||
+                hasAnyVisibleKeyword(listOf("写说说", "公开")) && hasEditableField()
+
+        if (!isOnComposePage()) {
+            if (tapKeywordUiOrOcr(listOf("写说说", "发表说说"), exactFirst = true, useOcrFallback = true)) {
+                steps += "进入写说说"
+                Thread.sleep(1100)
+            } else {
+                if (!hasAnyVisibleKeyword(listOf("好友动态"))) {
+                    if (tapKeywordUiOrOcr(listOf("动态"), minY = (screenH * 0.78f).toInt(), exactFirst = true, useOcrFallback = false)) {
+                        steps += "点击动态Tab"
+                        Thread.sleep(900)
+                    }
+                }
+                if (tapKeywordUiOrOcr(listOf("好友动态"), exactFirst = true, useOcrFallback = true)) {
+                    steps += "进入好友动态"
+                    Thread.sleep(1400)
+                }
+                if (!isOnComposePage()) {
+                    if (tapKeywordUiOrOcr(listOf("写说说", "发表说说", "说说", "+"), exactFirst = true, useOcrFallback = true)) {
+                        steps += "触发写说说入口"
+                        Thread.sleep(1000)
+                    }
+                    if (!isOnComposePage()) {
+                        if (tapKeywordUiOrOcr(listOf("写说说", "说说"), exactFirst = true, useOcrFallback = true)) {
+                            steps += "选择说说类型"
+                            Thread.sleep(900)
+                        }
+                    }
+                }
+            }
+        }
+
+        val editables = findEditableNodes()
+        val composeBox = editables.firstOrNull()
+        if (composeBox != null) {
+            val b = composeBox.optJSONObject("bounds")
+            if (b != null) {
+                AccessibilityController.click((b.optInt("left") + b.optInt("right")) / 2f, (b.optInt("top") + b.optInt("bottom")) / 2f)
+                Thread.sleep(300)
+            }
+        } else {
+            tapKeywordUiOrOcr(listOf("分享新鲜事", "说点什么", "此刻的想法"), exactFirst = false, useOcrFallback = true)
+            Thread.sleep(300)
+        }
+
+        if (!AccessibilityController.input(text, context)) {
+            return CapabilityResult(
+                false,
+                "未能在 QQ 空间页面定位说说输入框，已中止发表以免误操作（steps=${steps.joinToString("->")}）",
+                JSONObject().put("steps", JSONArray(steps)).put("screen", AccessibilityController.inspect())
+            )
+        }
+        steps += "写入正文(${text.length}字)"
+        Thread.sleep(450)
+
+        if (!submit) {
+            return CapabilityResult(
+                true,
+                "已打开 QQ 空间说说编辑页并填入正文（submit=false，暂未点击发表）：${text.take(60)}",
+                JSONObject().put("steps", JSONArray(steps)).put("submitted", false).put("screen", AccessibilityController.inspect())
+            )
+        }
+
+        val published = tapKeywordUiOrOcr(listOf("发表", "发布"), maxY = (screenH * 0.30f).toInt(), exactFirst = true, useOcrFallback = true) ||
+            tapKeywordUiOrOcr(listOf("发表", "发布"), exactFirst = true, useOcrFallback = true)
+        Thread.sleep(1300)
+        if (published) steps += "点击发表"
+        val afterScreen = AccessibilityController.inspect()
+        return CapabilityResult(
+            published,
+            if (published) "已通过原生 QQ 空间发表说说：「${text.take(60)}」"
+            else "已填入说说内容，但未匹配到「发表」按钮，请检查当前界面后手动确认",
+            JSONObject()
+                .put("steps", JSONArray(steps))
+                .put("submitted", published)
+                .put("screen", afterScreen)
+        )
+    }
+
+    /**
+     * 原生 QQ 搜索并添加好友（弥补 NapCat OneBot 协议无法主动搜人加好友的短板）：
+     * 优先走 mqqapi 资料卡 DeepLink 直达；若非纯数字 QQ 号或未直达则自动走 QQ 搜索加好友流程。
+     */
+    private fun addQqFriend(arguments: JSONObject): CapabilityResult {
+        val account = arguments.optString("account", arguments.optString("qq", arguments.optString("user", ""))).trim()
+        if (account.isBlank() || account.length > 120) {
+            return CapabilityResult(false, "qq_add_friend 需要提供目标 QQ 号、手机号或昵称（account）")
+        }
+        if (AccessibilityController.service == null) {
+            return CapabilityResult(false, "QQ 加好友需要启用 Jarvis 无障碍服务")
+        }
+        val greeting = arguments.optString("greeting", "").trim().take(200)
+        val remark = arguments.optString("remark", "").trim().take(80)
+        val submit = arguments.optBoolean("submit", true)
+        val screenH = context.resources.displayMetrics.heightPixels.coerceAtLeast(1280)
+        val steps = mutableListOf<String>()
+
+        var onProfileCard = false
+        val deepLink = buildQqProfileDeepLink(account)
+        if (deepLink != null) {
+            val openCard = DeviceCapabilityBridge(context).execute(
+                CapabilityRequest(
+                    "intent.open",
+                    JSONObject().put("uri", deepLink).put("package", QQ_PACKAGE).put("forceForeground", true),
+                    CapabilityRisk.MEDIUM,
+                    false
+                )
+            )
+            if (openCard.ok) {
+                steps += "DeepLink跳转资料卡"
+                Thread.sleep(1400)
+                onProfileCard = hasAnyVisibleKeyword(listOf("加好友", "添加好友", "发消息", "音视频通话"))
+            }
+        }
+
+        if (!onProfileCard) {
+            if (ForegroundAppTracker.currentPackage() != QQ_PACKAGE) {
+                val launchRes = DeviceCapabilityBridge(context).execute(
+                    CapabilityRequest("app.launch", JSONObject().put("package", QQ_PACKAGE).put("forceForeground", true), CapabilityRisk.MEDIUM, false)
+                )
+                if (!launchRes.ok) return launchRes
+                steps += "启动QQ"
+                Thread.sleep(1200)
+            }
+            if (tapKeywordUiOrOcr(listOf("快捷入口", "更多", "+"), maxY = (screenH * 0.22f).toInt(), exactFirst = true, useOcrFallback = true)) {
+                steps += "展开右上角菜单"
+                Thread.sleep(750)
+            }
+            if (tapKeywordUiOrOcr(listOf("加好友/群", "加好友", "添加好友"), exactFirst = false, useOcrFallback = true)) {
+                steps += "进入加好友搜索"
+                Thread.sleep(900)
+            }
+            val edit = findEditableNodes().firstOrNull()
+            if (edit != null) {
+                val b = edit.optJSONObject("bounds")
+                if (b != null) {
+                    AccessibilityController.click((b.optInt("left") + b.optInt("right")) / 2f, (b.optInt("top") + b.optInt("bottom")) / 2f)
+                    Thread.sleep(300)
+                }
+            } else {
+                tapKeywordUiOrOcr(listOf("QQ号", "QID", "手机号", "搜索"), maxY = (screenH * 0.35f).toInt(), exactFirst = false, useOcrFallback = true)
+                Thread.sleep(300)
+            }
+            if (!AccessibilityController.input(account, context)) {
+                return CapabilityResult(
+                    false,
+                    "未能在 QQ 加好友页面输入账号「$account」（steps=${steps.joinToString("->")}）",
+                    JSONObject().put("steps", JSONArray(steps)).put("screen", AccessibilityController.inspect())
+                )
+            }
+            steps += "输入账号($account)"
+            Thread.sleep(900)
+            if (tapKeywordUiOrOcr(listOf("找人:", "找人：", "搜索"), exactFirst = false, useOcrFallback = true)) {
+                steps += "点击搜索结果"
+                Thread.sleep(1200)
+            }
+        }
+
+        val hasAddBtn = hasAnyVisibleKeyword(listOf("加好友", "添加好友"))
+        val hasSendMsgBtn = hasAnyVisibleKeyword(listOf("发消息"))
+        if (!hasAddBtn && hasSendMsgBtn) {
+            return CapabilityResult(
+                true,
+                "账号「$account」已经是你的 QQ 好友，无需重复添加",
+                JSONObject().put("alreadyFriend", true).put("steps", JSONArray(steps)).put("screen", AccessibilityController.inspect())
+            )
+        }
+
+        val clickedAdd = tapKeywordUiOrOcr(listOf("加好友", "添加好友"), exactFirst = true, useOcrFallback = true)
+        if (!clickedAdd) {
+            return CapabilityResult(
+                false,
+                "未能在资料卡找到「加好友」按钮，请检查账号「$account」是否存在或有隐私限制",
+                JSONObject().put("steps", JSONArray(steps)).put("screen", AccessibilityController.inspect())
+            )
+        }
+        steps += "点击加好友"
+        Thread.sleep(1000)
+
+        val verifyEditables = findEditableNodes()
+        if (greeting.isNotBlank() && verifyEditables.isNotEmpty()) {
+            verifyEditables[0].optJSONObject("bounds")?.let { b ->
+                AccessibilityController.click((b.optInt("left") + b.optInt("right")) / 2f, (b.optInt("top") + b.optInt("bottom")) / 2f)
+                Thread.sleep(250)
+            }
+            if (AccessibilityController.input(greeting, context)) steps += "填写验证消息"
+            Thread.sleep(250)
+        }
+        if (remark.isNotBlank() && verifyEditables.size >= 2) {
+            verifyEditables[1].optJSONObject("bounds")?.let { b ->
+                AccessibilityController.click((b.optInt("left") + b.optInt("right")) / 2f, (b.optInt("top") + b.optInt("bottom")) / 2f)
+                Thread.sleep(250)
+            }
+            if (AccessibilityController.input(remark, context)) steps += "填写备注"
+            Thread.sleep(250)
+        }
+
+        if (!submit) {
+            return CapabilityResult(
+                true,
+                "已进入「$account」加好友验证页面并准备好申请（submit=false，暂未发送）",
+                JSONObject().put("steps", JSONArray(steps)).put("submitted", false).put("screen", AccessibilityController.inspect())
+            )
+        }
+
+        val sent = tapKeywordUiOrOcr(listOf("发送", "添加"), exactFirst = true, useOcrFallback = true)
+        Thread.sleep(1000)
+        if (sent) steps += "发送好友申请"
+        return CapabilityResult(
+            sent,
+            if (sent) "已向 QQ「$account」发出好友申请" + (if (greeting.isNotBlank()) "（验证语：${greeting.take(30)}）" else "")
+            else "已填好验证页但未找到「发送」按钮，请核对界面",
+            JSONObject().put("steps", JSONArray(steps)).put("submitted", sent).put("screen", AccessibilityController.inspect())
+        )
+    }
+
+    private fun hasAnyVisibleKeyword(keywords: List<String>): Boolean {
+        val nodes = AccessibilityController.inspect().optJSONArray("nodes") ?: return false
+        val lowered = keywords.map { it.lowercase() }
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            val t = n.optString("text").trim().lowercase()
+            val d = n.optString("description").trim().lowercase()
+            if (lowered.any { kw -> (t.isNotEmpty() && t.contains(kw)) || (d.isNotEmpty() && d.contains(kw)) }) return true
+        }
+        return false
+    }
+
+    private fun hasEditableField(hintKeywords: List<String> = emptyList()): Boolean {
+        val nodes = AccessibilityController.inspect().optJSONArray("nodes") ?: return false
+        val lowered = hintKeywords.map { it.lowercase() }
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            if (!n.optBoolean("editable", false)) continue
+            if (lowered.isEmpty()) return true
+            val combined = "${n.optString("text")} ${n.optString("hint")} ${n.optString("description")}".lowercase()
+            if (lowered.any { combined.contains(it) }) return true
+        }
+        return false
+    }
+
+    private fun findEditableNodes(): List<JSONObject> {
+        val nodes = AccessibilityController.inspect().optJSONArray("nodes") ?: return emptyList()
+        val list = mutableListOf<JSONObject>()
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            if (n.optBoolean("editable", false)) list += n
+        }
+        return list.sortedBy { it.optJSONObject("bounds")?.optInt("top", 0) ?: 0 }
+    }
+
+    private fun tapKeywordUiOrOcr(
+        keywords: List<String>,
+        minY: Int = 0,
+        maxY: Int = Int.MAX_VALUE,
+        exactFirst: Boolean = true,
+        useOcrFallback: Boolean = true
+    ): Boolean {
+        val nodes = AccessibilityController.inspect().optJSONArray("nodes")
+        val lowered = keywords.map { it.lowercase() }
+        if (nodes != null) {
+            fun matchNodes(exact: Boolean): JSONObject? {
+                for (i in 0 until nodes.length()) {
+                    val node = nodes.optJSONObject(i) ?: continue
+                    val b = node.optJSONObject("bounds") ?: continue
+                    val cy = (b.optInt("top") + b.optInt("bottom")) / 2
+                    if (cy < minY || cy > maxY) continue
+                    val text = node.optString("text").trim().lowercase()
+                    val desc = node.optString("description").trim().lowercase()
+                    val hint = node.optString("hint").trim().lowercase()
+                    val matched = if (exact) {
+                        lowered.any { kw -> text == kw || desc == kw }
+                    } else {
+                        lowered.any { kw ->
+                            (text.isNotEmpty() && text.contains(kw)) ||
+                                (desc.isNotEmpty() && desc.contains(kw)) ||
+                                (hint.isNotEmpty() && hint.contains(kw))
+                        }
+                    }
+                    if (matched) return node
+                }
+                return null
+            }
+            val found = (if (exactFirst) matchNodes(true) else null) ?: matchNodes(false)
+            if (found != null) {
+                val b = found.optJSONObject("bounds")
+                if (b != null) {
+                    val cx = (b.optInt("left") + b.optInt("right")) / 2f
+                    val cy = (b.optInt("top") + b.optInt("bottom")) / 2f
+                    if (cx > 0f && cy > 0f && AccessibilityController.click(cx, cy)) return true
+                }
+            }
+        }
+        if (!useOcrFallback) return false
+        val ocr = AccessibilityController.screenshotOcr(context)
+        val elements = ocr.optJSONArray("elements") ?: return false
+        fun matchOcr(exact: Boolean): JSONObject? {
+            for (i in 0 until elements.length()) {
+                val el = elements.optJSONObject(i) ?: continue
+                val cy = el.optInt("centerY", -1)
+                if (cy < minY || cy > maxY) continue
+                val t = el.optString("text").trim().lowercase()
+                val ok = if (exact) lowered.any { t == it } else lowered.any { t.contains(it) }
+                if (ok) return el
+            }
+            return null
+        }
+        val ocrTarget = (if (exactFirst) matchOcr(true) else null) ?: matchOcr(false) ?: return false
+        val cx = ocrTarget.optInt("centerX", -1).toFloat()
+        val cy = ocrTarget.optInt("centerY", -1).toFloat()
+        return cx > 0f && cy > 0f && AccessibilityController.click(cx, cy)
+    }
+
     private fun clickVisibleNodeByKeywords(keywords: List<String>, exactFirst: Boolean = false): Boolean {
         val snapshot = AccessibilityController.inspect()
         val nodes = snapshot.optJSONArray("nodes") ?: return false
@@ -549,8 +891,16 @@ class PhoneWorkflowExecutor(private val context: Context) {
     }.getOrDefault(false)
 
     companion object {
+        private const val QQ_PACKAGE = "com.tencent.mobileqq"
         private val SEND_BUTTON_KEYWORDS = listOf("发送", "send", "发表", "发布", "回复", "提交")
         private val INPUT_HINT_KEYWORDS = listOf("发消息", "输入", "说点什么", "发条评论", "回复", "message")
+
+        /** 为纯数字 QQ 号生成个人资料卡 DeepLink，非纯数字返回 null（走 UI 搜索流程）。 */
+        internal fun buildQqProfileDeepLink(account: String): String? {
+            val clean = account.trim()
+            if (!clean.matches(Regex("^[1-9][0-9]{4,11}$"))) return null
+            return "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=$clean&card_type=person&source=qrcode"
+        }
 
         private val APP_ALIASES = mapOf(
             "微信" to "com.tencent.mm",

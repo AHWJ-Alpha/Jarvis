@@ -94,6 +94,17 @@ class ProactiveAssistantManager(private val context: Context) {
         if (!cfg.enabled) return false
         if (FloatingAssistantController.snapshot.busy) return false
         if (DaemonClient.hasActiveRun(context)) return false
+        if (ButlerEventHub.shouldDeferForActiveDialogue(
+                triggerKey = "proactive:heartbeat",
+                foregroundPackage = ForegroundAppTracker.currentPackage().orEmpty(),
+                ownPackage = context.packageName,
+                hasActiveRun = false,
+                lastMainDialogueAtMs = DaemonClient.getLastMainDialogueAtMs(context),
+                nowMs = nowMs
+            )
+        ) {
+            return false
+        }
         val intervalMs = cfg.intervalMinutes.coerceAtLeast(5) * 60_000L
         if (nowMs - cfg.lastRunAt < intervalMs) return false
         if (isInCall()) return false
@@ -102,7 +113,7 @@ class ProactiveAssistantManager(private val context: Context) {
         if (facts.batteryTemperatureC.isFinite() && facts.batteryTemperatureC >= 43.0) return false
         val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val screenInteractive = power?.isInteractive ?: true
-        if (cfg.playfulLevel == PlayfulLevel.IDLE && !screenInteractive) return false
+        if (!screenInteractive) return false
         return true
     }
 
@@ -178,11 +189,12 @@ class ProactiveAssistantManager(private val context: Context) {
             }
             val recentChat = runCatching { DaemonClient.loadRecentContextLines(context, limit = 8) }.getOrDefault("")
             if (recentChat.isNotBlank()) {
-                appendLine("- 【近期统一对话上下文（应用/悬浮窗/弹窗互通）】")
+                appendLine("- 【主人最近的主线对话与未完剧情（带时间间隔）】")
                 appendLine(recentChat)
             }
             appendLine()
-            appendLine("请完全代入你的人格设定（性格、好恶、与主人的关系、说话口癖），决定此刻你要对主人的手机做什么符合人设的事：")
+            appendLine("请完全代入你的人格设定（性格、好恶、与主人的关系、说话口癖），并结合上方未完对话上下文，决定此刻你要对主人的手机做什么符合人设的事：")
+            appendLine("【前后衔接铁律】严禁像冷冰冰的整点报时机器一样凭空报时（如“六点十七啦～”“刚过零点，把手机扣下去”）生硬切断前文氛围！若上方主线对话有未完的话题或情景剧情，冒泡或互动时必须先自然承接上一幕的情绪、称呼或未完约定，再把当下关切/时间流逝顺带融进去，并留好话头方便继续剧情。")
             appendLine("1. 如果有需要帮主人处理的通知/规则，或你的人格想关心主人正在看的 $foregroundPkg 应用，可调用相应工具并通过 jarvis_assistant_overlay(action='bubble') 用符合人设的台词冒泡互动（推荐搭配 jarvis_device_media(action='vibrate', pattern='$preferredVibe')）。")
             appendLine("2. 你也可以调用 jarvis_virtual_screen(action='watch', app='抖音' 或 'B站', useVirtualDisplay=true) 在你自己的后台虚拟屏幕里偷偷刷一条短视频、用四宫格视觉模型看懂视频内容后，再发悬浮气泡跟主人分享或吐槽你刚刷到的有趣视频！")
             if (allowPrank) {

@@ -3,6 +3,7 @@ import { ensureDir, readJson, writeJsonAtomic } from "./storage.mjs";
 
 const DEFAULT_SETTINGS = {
   engine: "openclaw",
+  smartSplitEnabled: true,
   modelBaseUrl: "",
   modelName: "",
   modelChain: "",

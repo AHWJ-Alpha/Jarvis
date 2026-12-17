@@ -10,10 +10,20 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+
+data class RecentDialogueMeta(
+    val mainLines: List<String>,
+    val ambientLines: List<String>,
+    val lastMainTurnAtMs: Long
+)
 
 data class SpeechSynthesisResult(
     val ok: Boolean,
@@ -37,6 +47,95 @@ data class SessionHistorySnapshot(
  */
 object DaemonClient {
     private const val BASE_URL = "http://127.0.0.1:${JarvisDaemonProcessManager.PORT}"
+    private val lastObservedMainDialogueAtMs = AtomicLong(0L)
+
+    private data class RawMsgEntry(
+        val role: String,
+        val source: String,
+        val content: String,
+        val createdAtMs: Long
+    )
+
+    internal fun formatRelativeGap(createdAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (createdAtMs <= 0L) return ""
+        val diffMs = nowMs - createdAtMs
+        if (diffMs < 2 * 60_000L) return "刚刚"
+        val mins = diffMs / 60_000L
+        if (mins < 60L) return "${mins}分钟前"
+        val hours = diffMs / 3_600_000L
+        if (hours < 24L) return "${hours}小时前"
+        return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(createdAtMs))
+    }
+
+    internal fun extractRecentDialogueMeta(
+        arr: org.json.JSONArray,
+        limit: Int = 8,
+        nowMs: Long = System.currentTimeMillis()
+    ): RecentDialogueMeta {
+        val entries = ArrayList<RawMsgEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val role = item.optString("role").trim().lowercase()
+            val content = item.optString("content").trim()
+            if (content.isEmpty() || (role != "user" && role != "assistant")) continue
+            val source = item.optString("source", "app").trim().lowercase().ifBlank { "app" }
+            val createdAtMs = item.optLong("createdAt", 0L)
+            entries += RawMsgEntry(role = role, source = source, content = content, createdAtMs = createdAtMs)
+        }
+
+        val mainEntries = ArrayList<RawMsgEntry>(entries.size)
+        val ambientEntries = ArrayList<RawMsgEntry>()
+        for (i in entries.indices) {
+            val e = entries[i]
+            val next = entries.getOrNull(i + 1)
+            val isPairedPopup = e.role == "assistant" && e.source == "popup" &&
+                next != null && next.role == "user" && next.source == "popup"
+            val isAmbient = when {
+                e.role == "assistant" && (e.source == "bubble" || e.source == "proactive") -> true
+                e.role == "assistant" && e.source == "popup" && !isPairedPopup -> true
+                e.source == "scheduler" -> true
+                else -> false
+            }
+            if (isAmbient) {
+                if (e.role == "user" && e.source == "scheduler" && next != null && next.role == "assistant" && next.source == "scheduler") {
+                    continue
+                }
+                ambientEntries += e
+            } else {
+                mainEntries += e
+            }
+        }
+
+        val lastMainTurnAtMs = mainEntries.maxOfOrNull { it.createdAtMs } ?: 0L
+        val keptMain = mainEntries.takeLast(maxOf(1, limit))
+        val oldestKeptAtMs = keptMain.filter { it.createdAtMs > 0L }.minOfOrNull { it.createdAtMs } ?: 0L
+        val scopedAmbient = if (oldestKeptAtMs > 0L) {
+            ambientEntries.filter { it.createdAtMs <= 0L || it.createdAtMs >= oldestKeptAtMs }.ifEmpty { ambientEntries }
+        } else {
+            ambientEntries
+        }
+
+        val mainLines = keptMain.map { e ->
+            val who = if (e.role == "user") "用户" else "你"
+            val gap = formatRelativeGap(e.createdAtMs, nowMs)
+            val prefix = if (gap.isNotEmpty()) "[$gap] $who" else who
+            "$prefix：${e.content.replace(Regex("\\s+"), " ").take(280)}"
+        }
+        val ambientLines = scopedAmbient.takeLast(2).map { e ->
+            val gap = formatRelativeGap(e.createdAtMs, nowMs)
+            val label = when (e.source) {
+                "proactive" -> "主动提示"
+                "scheduler" -> "定时提醒"
+                "popup" -> "弹窗提示"
+                else -> "气泡提醒"
+            }
+            val prefix = if (gap.isNotEmpty()) "[$gap $label]" else "[$label]"
+            "$prefix ${e.content.replace(Regex("\\s+"), " ").take(140)}"
+        }
+        return RecentDialogueMeta(mainLines = mainLines, ambientLines = ambientLines, lastMainTurnAtMs = lastMainTurnAtMs)
+    }
+
+    fun peekRecentMainDialogueAtMs(): Long = lastObservedMainDialogueAtMs.get()
 
     internal fun parseSseDataField(line: String): String? {
         if (!line.startsWith("data:")) return null
@@ -200,7 +299,42 @@ object DaemonClient {
         }.apply { isDaemon = true; start() }
     }
 
+    fun loadActiveDialogueMeta(
+        context: Context,
+        limit: Int = 8,
+        nowMs: Long = System.currentTimeMillis()
+    ): RecentDialogueMeta? {
+        val sid = resolveActiveSessionId(context) ?: return null
+        val token = BootstrapController(context).daemonToken()
+        if (token.isBlank() || sid.isBlank()) return null
+        val encId = URLEncoder.encode(sid, "UTF-8")
+        val fetchLimit = maxOf(24, limit * 3)
+        val res = httpJson("GET", "/api/sessions/$encId/messages?limit=$fetchLimit", token, null) ?: return null
+        if (!res.optBoolean("ok", true)) return null
+        val arr = res.optJSONArray("messages") ?: return RecentDialogueMeta(emptyList(), emptyList(), 0L)
+        val meta = extractRecentDialogueMeta(arr, limit = limit, nowMs = nowMs)
+        if (meta.lastMainTurnAtMs > 0L) {
+            lastObservedMainDialogueAtMs.set(meta.lastMainTurnAtMs)
+        }
+        return meta
+    }
+
+    fun getLastMainDialogueAtMs(context: Context): Long = runCatching {
+        loadActiveDialogueMeta(context, limit = 4)?.lastMainTurnAtMs ?: lastObservedMainDialogueAtMs.get()
+    }.getOrDefault(lastObservedMainDialogueAtMs.get())
+
     fun loadRecentContextLines(context: Context, limit: Int = 10): String {
+        val meta = loadActiveDialogueMeta(context, limit = limit)
+        if (meta != null && meta.mainLines.isNotEmpty()) {
+            return buildString {
+                append(meta.mainLines.joinToString("\n"))
+                if (meta.ambientLines.isNotEmpty()) {
+                    append("\n[近期已发过的侧边气泡/提示（仅作参考，勿生硬重复）：")
+                    append(meta.ambientLines.joinToString("；"))
+                    append("]")
+                }
+            }
+        }
         val sid = resolveActiveSessionId(context) ?: return ""
         val msgs = loadRecentMessages(context, sid, limit) ?: return ""
         if (msgs.isEmpty()) return ""

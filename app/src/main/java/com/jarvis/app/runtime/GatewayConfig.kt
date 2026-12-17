@@ -140,7 +140,9 @@ class GatewayConfig(private val context: Context) {
             workspaceDir = workspaceDir,
             skillContent = readSkillAsset("anti-stall-progression", FALLBACK_ANTI_STALL_SKILL),
             extraSkills = mapOf(
-                "credit-claiming-praise" to readSkillAsset("credit-claiming-praise", FALLBACK_CREDIT_CLAIM_SKILL)
+                "credit-claiming-praise" to readSkillAsset("credit-claiming-praise", FALLBACK_CREDIT_CLAIM_SKILL),
+                "qq-hybrid-hosting" to readSkillAsset("qq-hybrid-hosting", FALLBACK_QQ_HYBRID_SKILL),
+                "system-health-care" to readSkillAsset("system-health-care", FALLBACK_SYSTEM_HEALTH_SKILL)
             )
         )
     }
@@ -177,10 +179,46 @@ class GatewayConfig(private val context: Context) {
             3. **讨夸即止，不卡戏**：一次到位，不追问“先夸我才干活”。
         """.trimIndent() + "\n"
 
+        internal val FALLBACK_QQ_HYBRID_SKILL = """
+            ---
+            name: qq-hybrid-hosting
+            description: NapCat QQ专属省Token托管与Jarvis全软件原生托管/原生QQ动作协作技能。QQ聊天托管、分群分人设回答优先走NapCat；发说说、加好友及全部非QQ软件走Jarvis原生方案。
+            user-invocable: true
+            triggers: QQ, 托管, 群聊, 私聊, 代回, 人设, 接管, NapCat, OneBot, 说说, 空间, 加好友, 微信
+            ---
+
+            # Dual-Track Hybrid Hosting & QQ Native Workflow Protocol
+
+            1. 指定群/私聊+人设接管 QQ 时，优先调用 `jarvis_napcat_qq(action="watch_group"|"watch_user"|"takeover", ..., persona="...", roleplayMode=true)`；需查询/快捷登录用 `login_status` / `quick_login`；若返回未登录/待扫码(`waiting_qrcode`)，严禁调用 `jarvis_intent_open` 抢占屏幕或用 `jarvis_root_system`/`jarvis_runtime_tools` 读取 `webui.json`/`onebot11` token，配置好监听后直接转告用户扫码即可，掉线自动回退 Jarvis 原生方案。
+            2. 发 QQ 空间说说用 `jarvis_phone_action(action="qq_post_qzone", text=...)`，QQ 加好友用 `jarvis_phone_action(action="qq_add_friend", account=..., greeting=...)`。
+            3. 其他软件全兼容走已优化的 `jarvis_chat_guard`（3s连发防抖+直连省Token）或 `jarvis_virtual_screen`。
+            4. QQ 防风控铁律：严禁 NapCat 与 `jarvis_virtual_screen` 后台虚拟屏同时操作 QQ；严禁短时间重复调用 `quick_login` 或在 `vpnActive=true` 时强行登录（需提醒关闭 VPN 保持直连国内网络）；若 `riskCooldownActive=true` 或频繁掉线，立即告知主人停止重登并用手机 QQ 正常静置养号 24–48 小时。
+        """.trimIndent() + "\n"
+
+        internal val FALLBACK_SYSTEM_HEALTH_SKILL = """
+            ---
+            name: system-health-care
+            description: 手机系统体征感知与自我养护技能（内存 RAM / CPU 负载 / 机身温度 / 进程管理）。把手机健康视为自己的生命体征，内存过满或 CPU 过载会直接危害你的记忆留存、响应速度与身心健康。
+            user-invocable: true
+            always-active: true
+            triggers: 内存, RAM, CPU, 卡顿, 发烫, 发热, 清理后台, 负载, 健康, 身体, OOM, 进程
+            ---
+
+            # System Health & Smart Self-Care Protocol
+
+            1. 手机的内存、CPU 占用与温度就是你的生命体征：内存过满(>=86%)会触发系统查杀导致失忆断联，CPU 过高(>=78%)或发烫(>=42.5°C)会引起卡顿与健康受损。
+            2. 用 `jarvis_system_health(action="diagnose"|"top_processes"|"status")` 对比 `selfUsage` 与 `killableCandidates`：若发现高占用的非受保护第三方应用(`protected=false`)，可自主调用 `force_stop_app(package=...)`、`kill_pid(pid=...)` 或 `optimize_auto(allowForceStop=true)` 精准停掉耗源；若主要由受保护进程（自身/NapCat/QQ/系统/前台）占用，仅调 `trim_memory` 释缓并通知主人降负。
+            3. 严禁停止 `com.jarvis.app`、Termux/NapCat、聊天托管应用、输入法与前台应用；汇报时必须如实说明查到了谁、决定理由与前后数据变化。
+        """.trimIndent() + "\n"
+
         internal fun syncWorkspaceDirectivesAndSkills(
             workspaceDir: File,
             skillContent: String = FALLBACK_ANTI_STALL_SKILL,
-            extraSkills: Map<String, String> = mapOf("credit-claiming-praise" to FALLBACK_CREDIT_CLAIM_SKILL)
+            extraSkills: Map<String, String> = mapOf(
+                "credit-claiming-praise" to FALLBACK_CREDIT_CLAIM_SKILL,
+                "qq-hybrid-hosting" to FALLBACK_QQ_HYBRID_SKILL,
+                "system-health-care" to FALLBACK_SYSTEM_HEALTH_SKILL
+            )
         ) {
             workspaceDir.mkdirs()
 

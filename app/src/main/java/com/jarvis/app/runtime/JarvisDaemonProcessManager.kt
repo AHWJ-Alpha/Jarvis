@@ -127,6 +127,22 @@ class JarvisDaemonProcessManager private constructor(private val context: Contex
 
     fun isRunning(): Boolean = process?.isAlive == true && healthy()
 
+    fun currentProcessRssMb(): Long {
+        val pid = OpenClawProcessManager.resolveProcessPid(process, "entry.mjs") ?: return -1L
+        val statusText = runCatching { File("/proc/$pid/status").readText() }.getOrNull() ?: return -1L
+        val kb = OpenClawProcessManager.parseVmRssKbFromProcStatus(statusText)
+        return if (kb >= 0L) kb / 1024L else -1L
+    }
+
+    /** 仅当空闲且 Daemon RSS 异常膨胀超出上限时平滑重启回收内存。 */
+    suspend fun recycleIfBloated(hasActiveWork: Boolean, rssLimitMb: Long = 260L): Boolean {
+        if (hasActiveWork || process?.isAlive != true) return false
+        val rssMb = currentProcessRssMb()
+        if (rssMb < rssLimitMb) return false
+        selfHealRestart()
+        return true
+    }
+
     fun latestLogTail(maxLines: Int = 10): List<String> = runCatching {
         val newest = logs.listFiles { f -> f.isFile && f.name.startsWith("daemon-") && f.name.endsWith(".log") }
             ?.maxByOrNull { it.lastModified() }
@@ -211,6 +227,12 @@ class JarvisDaemonProcessManager private constructor(private val context: Contex
             }.getOrDefault(false)
         }
 
+        internal fun readConfiguredEngine(dataDir: File): String = runCatching {
+            val f = File(dataDir, "settings.json")
+            if (!f.isFile) return@runCatching "openclaw"
+            JSONObject(f.readText(Charsets.UTF_8)).optString("engine", "openclaw").ifBlank { "openclaw" }
+        }.getOrDefault("openclaw")
+
         internal fun readRemoteAccessEnabled(dataDir: File): Boolean = runCatching {
             val f = File(dataDir, "settings.json")
             if (!f.isFile) return@runCatching false
@@ -236,9 +258,9 @@ class JarvisDaemonProcessManager private constructor(private val context: Contex
             val homeDir = File(runtimeDir, "home").apply { mkdirs() }
             val tmpDir = File(runtimeDir, "tmp").apply { mkdirs() }
             val nodeOpts = if (hasAndroidCompat) {
-                "--max-old-space-size=192 --max-semi-space-size=8 --import=${compatFile.absolutePath}"
+                "--max-old-space-size=192 --max-semi-space-size=4 --import=${compatFile.absolutePath}"
             } else {
-                "--max-old-space-size=192 --max-semi-space-size=8"
+                "--max-old-space-size=192 --max-semi-space-size=4"
             }
             return linkedMapOf(
                 "LD_LIBRARY_PATH" to File(runtimeDir, "lib").absolutePath,

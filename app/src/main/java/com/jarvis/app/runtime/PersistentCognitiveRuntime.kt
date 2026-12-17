@@ -337,7 +337,12 @@ object PersistentCognitiveRuntime {
             "device.media", "assistant.overlay", "ui.inject", "app.launch", "intent.open", "camera.capture" -> ToolRiskTier.LOW
             "accessibility.click", "accessibility.input", "accessibility.global", "accessibility.perform", "accessibility.swipe" -> ToolRiskTier.LOW
             "persona.prompts", "app.settings", "automation.manage", "chat.guard", "operation.memory" -> ToolRiskTier.REVERSIBLE
-            "phone.action" -> if (action in setOf("send_message", "reply_notification")) ToolRiskTier.EXTERNAL else ToolRiskTier.LOW
+            "napcat.qq" -> when (action) {
+                "", "status", "list_groups", "list_friends", "get_history", "auto_detect" -> ToolRiskTier.READ
+                "send_group", "send_private", "poke" -> ToolRiskTier.EXTERNAL
+                else -> ToolRiskTier.REVERSIBLE
+            }
+            "phone.action" -> if (action in setOf("send_message", "reply_notification", "qq_post_qzone", "qq_add_friend")) ToolRiskTier.EXTERNAL else ToolRiskTier.LOW
             "social.watchdog" -> if (action == "intercept_and_reject") ToolRiskTier.EXTERNAL else ToolRiskTier.READ
             "root.exec", "root.system" -> ToolRiskTier.HIGH
             "runtime.tools" -> if (action in setOf("run", "install")) ToolRiskTier.HIGH else ToolRiskTier.READ
@@ -600,6 +605,19 @@ object PersistentCognitiveRuntime {
             val target = candidates.first()
             if (VirtualDisplayController.isAnyTakeoverActive()) {
                 return JSONObject().put("recoveredCount", 0).put("recoveredIds", recoveredIds).put("skippedReason", "already_running")
+            }
+            val blockReason = VirtualDisplayController.shouldBlockVirtualQqTakeover(
+                packageName = target.packageName,
+                napCatEnabled = NapCatOneBotBridge.loadConfig(context).enabled,
+                napCatPresentOrActive = NapCatOneBotBridge.isNapCatPresentOrConfiguredForQq(context),
+                napCatRiskCooldown = NapCatOneBotBridge.isRiskControlCoolingDown()
+            )
+            if (blockReason != null) {
+                recordTakeoverStopped(context, target.packageName, completed = false, summary = blockReason)
+                return JSONObject()
+                    .put("recoveredCount", 0)
+                    .put("recoveredIds", recoveredIds)
+                    .put("skippedReason", "qq_risk_or_napcat_guard")
             }
             val remainingMin = if (target.deadlineAt > 0L) {
                 ((target.deadlineAt - nowMs) / 60_000L).toInt().coerceIn(1, 1440)

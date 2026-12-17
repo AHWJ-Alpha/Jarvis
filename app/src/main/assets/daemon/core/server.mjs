@@ -16,7 +16,7 @@ import { createSettingsStore } from "./settings-store.mjs";
 import { createBridgeClient } from "./bridge-client.mjs";
 import { createScheduler } from "./scheduler.mjs";
 import { createAgentLoop } from "./agent-loop.mjs";
-import { runLegacyMigration } from "./legacy-migrator.mjs";
+import { runLegacyMigration, syncLegacyAdditions } from "./legacy-migrator.mjs";
 import { createVoiceService } from "./voice-service.mjs";
 import { executeWebSearch } from "./web-search.mjs";
 
@@ -170,6 +170,11 @@ export function createDaemonServer(options = {}) {
   const migrationResult = legacyRootDir
     ? runLegacyMigration({ dataDir, legacyRootDir, authStore, settingsStore, personaEngine, memoryEngine, sessionWorkspace })
     : { migrated: false, reason: "no_legacy_dir" };
+  if (legacyRootDir) {
+    try {
+      syncLegacyAdditions({ dataDir, legacyRootDir, memoryEngine, sessionWorkspace });
+    } catch {}
+  }
 
   const sessionCookies = new Map();
   const startedAt = Date.now();
@@ -209,6 +214,15 @@ export function createDaemonServer(options = {}) {
             ...(d.isCharging !== undefined ? { charging: Boolean(d.isCharging) } : {}),
             ...(d.batteryTemperatureC !== undefined ? { batteryTemperatureC: d.batteryTemperatureC } : {}),
             ...(d.thermalStatus !== undefined ? { thermalStatus: d.thermalStatus } : {}),
+            ...(d.ramTotalMb !== undefined ? { ramTotalMb: d.ramTotalMb } : {}),
+            ...(d.ramAvailableMb !== undefined ? { ramAvailableMb: d.ramAvailableMb } : {}),
+            ...(d.ramUsedPercent !== undefined ? { ramUsedPercent: d.ramUsedPercent } : {}),
+            ...(d.lowMemory !== undefined ? { lowMemory: Boolean(d.lowMemory) } : {}),
+            ...(d.memoryPressure !== undefined ? { memoryPressure: d.memoryPressure } : {}),
+            ...(d.cpuCores !== undefined ? { cpuCores: d.cpuCores } : {}),
+            ...(d.cpuUsagePercent !== undefined ? { cpuUsagePercent: d.cpuUsagePercent } : {}),
+            ...(d.cpuPressure !== undefined ? { cpuPressure: d.cpuPressure } : {}),
+            ...(d.healthLevel !== undefined ? { healthLevel: d.healthLevel } : {}),
             ...(d.screenOn !== undefined ? { screenOn: Boolean(d.screenOn) } : {}),
             ...(d.keyguardLocked !== undefined ? { keyguardLocked: Boolean(d.keyguardLocked) } : {}),
             ...(fg ? { foregroundApp: fg } : {})
@@ -248,19 +262,28 @@ export function createDaemonServer(options = {}) {
     return { ok: false };
   }
 
+  function dispatchTaskWhenIdle(task, retriesLeft = 4) {
+    try {
+      if (!agentLoop.isRunning(task.sessionId)) {
+        agentLoop.startRun({
+          sessionId: task.sessionId,
+          text: `[定时提醒触发：${task.title}] ${task.instruction}`,
+          source: "scheduler"
+        });
+        return;
+      }
+      if (retriesLeft > 0) {
+        const retryTimer = setTimeout(() => dispatchTaskWhenIdle(task, retriesLeft - 1), 12_000);
+        retryTimer.unref?.();
+      }
+    } catch {}
+  }
+
   async function triggerDueTasks(dueTasks) {
     for (const task of dueTasks) {
       bus.publish("scheduler_triggered", { task }, task.sessionId || null);
       if (task.instruction && task.sessionId) {
-        try {
-          if (!agentLoop.isRunning(task.sessionId)) {
-            agentLoop.startRun({
-              sessionId: task.sessionId,
-              text: `[定时提醒触发：${task.title}] ${task.instruction}`,
-              source: "scheduler"
-            });
-          }
-        } catch {}
+        dispatchTaskWhenIdle(task, 4);
       }
     }
   }
@@ -576,6 +599,7 @@ export function createDaemonServer(options = {}) {
       if (method === "POST" && pathname === "/api/workspaces") {
         const body = await readJsonBody(req);
         const ws = sessionWorkspace.upsertWorkspace(body);
+        bus.publish("workspace_updated", { workspace: ws, action: "upsert" }, null);
         sendJson(res, 201, { ok: true, workspace: ws });
         return;
       }
@@ -612,12 +636,15 @@ export function createDaemonServer(options = {}) {
         if (method === "PATCH") {
           const body = await readJsonBody(req);
           const ws = sessionWorkspace.upsertWorkspace({ ...body, name: wsKey });
+          bus.publish("workspace_updated", { workspace: ws, action: "update" }, null);
           sendJson(res, 200, { ok: true, workspace: ws });
           return;
         }
         if (method === "DELETE") {
           const wsObj = sessionWorkspace.findWorkspace(wsKey);
-          sendJson(res, 200, sessionWorkspace.deleteWorkspace(wsObj?.name || wsKey));
+          const out = sessionWorkspace.deleteWorkspace(wsObj?.name || wsKey);
+          bus.publish("workspace_updated", { name: wsObj?.name || wsKey, action: "delete" }, null);
+          sendJson(res, 200, out);
           return;
         }
       }
@@ -705,6 +732,7 @@ export function createDaemonServer(options = {}) {
       if (method === "POST" && pathname === "/api/memories") {
         const body = await readJsonBody(req);
         const card = memoryEngine.remember(body);
+        bus.publish("memory_updated", { memory: card, action: "remember" }, null);
         sendJson(res, 201, { ok: true, memory: card });
         return;
       }
@@ -718,11 +746,14 @@ export function createDaemonServer(options = {}) {
             sendJson(res, 404, { ok: false, error: "memory_not_found" });
             return;
           }
+          bus.publish("memory_updated", { memory: updated, action: "update" }, null);
           sendJson(res, 200, { ok: true, memory: updated });
           return;
         }
         if (method === "DELETE") {
-          sendJson(res, 200, { ok: memoryEngine.forget(mid) });
+          const ok = memoryEngine.forget(mid);
+          if (ok) bus.publish("memory_updated", { id: mid, action: "forget" }, null);
+          sendJson(res, 200, { ok });
           return;
         }
       }
@@ -844,6 +875,19 @@ export function createDaemonServer(options = {}) {
       }
 
       // ---- Internal Android Callbacks ----
+      if (method === "POST" && pathname === "/internal/local-tool") {
+        if (authCtx.kind === "remote_bearer") {
+          sendJson(res, 403, { ok: false, error: "local_auth_required" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const sid = String(body.sessionId || "").trim() || sessionWorkspace.getActiveSessionId();
+        const session = sessionWorkspace.getSession(sid);
+        const result = await agentLoop.executeLocalTool(String(body.tool || ""), body.args || {}, session);
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (method === "POST" && pathname === "/internal/device-event") {
         const body = await readJsonBody(req);
         const worldFacts = stateEngine.recordDeviceEvent(body);
