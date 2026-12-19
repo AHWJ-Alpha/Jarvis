@@ -1,113 +1,155 @@
 # Jarvis
 
-Jarvis 是面向已 root Android 手机的本地 AI 代理。当前仓库处于第一步骨架阶段，使用 Kotlin、Jetpack Compose 和 Android Gradle Plugin。
+Jarvis 是面向 **Android（arm64-v8a）** 的本地自主 AI 伴侣与手机自动化代理。项目采用 **Android 原生能力桥（Kotlin） + 本地 Daemon v2（Node.js + Web Console） + 内嵌 OpenClaw Runtime** 三层架构，**同时支持 Root 与 Shizuku 两种提权方案**，无需依赖外部电脑即可在手机本地运行完整的对话陪伴、主动守护与跨应用自动化能力。
 
-OpenClaw upstream is pinned to `2026.9.7` at commit `c074824a27c96d3983043f9eeb33823cd1772d8c` under the MIT license. Its Gateway requires Node `>=24.16.0 <25` or `>=26.1.0`, pnpm, and native npm dependencies. Jarvis will prefer an embedded arm64 runtime and fall back to a Termux Gateway when the device cannot run the embedded runtime.
+---
 
-## 内置运行时构建契约
+## 核心特性
 
-要生成真正的单 APK 运行版本，需要将经过 Android arm64 验证的归档放到：
+### 1. 统一蓝调三栏界面与悬浮体验
+- **精简三栏 Web 控制台**：主界面收拢为 **对话 / 伴侣 / 设置** 三个核心入口，顶部与底部采用 iOS 风格悬浮半透明 Dock，页面内容可自然穿透滚动至 Dock 下方。
+- **推挤式全高二级抽屉**：会话列表侧栏全高贴合状态栏与底部手势条，展开时将主舞台向右平推，支持手势与按钮顺滑收放。
+- **自定义主题与强调色**：默认采用蓝调配色（`#2563EB`），支持跟随系统 / 深色 / 浅色切换、7 套预设强调色以及自由取色器，按钮与磁贴统一采用胶囊/圆角规范与弹性按压动效。
+- **横竖屏响应式适配**：自动适配手机横屏侧栏布局与安全区边距。
+- **悬浮助手球与语音交互**：`FloatingAssistantService` 提供常驻悬浮球、快捷小窗对话、实时流式同步、语音识别转文字与 Edge TTS 自动朗读，并支持异常自愈。
+
+### 2. Root + Shizuku 双模式兼容
+- **自动分级提权**：通过 `RootSystemController` 与 `ShizukuBridge` / `ShizukuShellUserService` 实现双通道执行，优先检测 Root（`uid=0`），无 Root 设备可无缝切换至 **Shizuku** 完成绝大部分系统级操作。
+- **统一设备能力桥（`DeviceCapabilityBridge`）**：将设备信息、相机拍摄、无障碍节点读取与手势点击、离线 OCR（内置 ML Kit 中英文识别）、通知监听读取、虚拟屏操作以及受控 Shell 命令封装为本地安全接口供 OpenClaw 与 Daemon 调用。
+
+### 3. OpenClaw 智能拆流与连贯对话
+- **智能路由（`turn-router.mjs`）**：保留完整 OpenClaw 能力的同时，按轮次自动拆分为：
+  - `chat_only`：纯聊天直连模型快速回复；
+  - `action_only`：设备操作直交 OpenClaw 执行；
+  - `mixed`：先即时给出自然回复，再异步派发 `openclaw_action` 执行操作（可在设置页开关 `smartSplitEnabled`）。
+- **剧情与提醒连贯性**：将定时提醒、环境感知与主线对话上下文分离渲染（`context-builder.mjs`），并在活跃对话或流式输出期间自动延后非紧急打扰。
+- **伴侣引擎**：内置人格引擎（`persona-engine.mjs`）、状态机（`state-engine.mjs`）、长期记忆（`memory-engine.mjs`）、会话工作区（`session-workspace.mjs`）与 0-Token 防复读/防卡顿检测（`integrity-monitor.mjs`），在「伴侣」页提供简洁的只读查看入口。
+
+### 4. 内置 AI 浏览器与实时搜索
+- **人机共享浏览器（`AiBrowserActivity` + `JarvisWebBrowserManager`）**：AI 可在后台静默打开网页、检索、阅读正文并点击交互；用户亦可随时切入前台浏览器直接接管页面。
+- **多源实时搜索（`web-search.mjs`）**：支持 Tavily、Brave、Serper、自定义搜索 API，未配置 API 时自动回退到内置浏览器检索。
+
+### 5. 息屏后台托管与 QQ 混合方案
+- **息屏持续运行**：通过 `VirtualDisplayController`、`ChatGuard24hManager` 与 `PARTIAL_WAKE_LOCK` 租约，在物理屏幕关闭时仍可维持虚拟屏自动刷视频、账号托管与通知栏 `RemoteInput` 自动回复。
+- **QQ 混合托管（`NapCatOneBotBridge`）**：
+  - 优先使用 NapCat OneBot 协议作为低 Token 消耗的 QQ 专属托管通道，内置掉线熔断、登录限频、VPN 守卫、90 秒静默预热与全局发信限流等防风控机制；
+  - 对于 NapCat 无法覆盖的场景（如发说说、加好友或第三方 App），自动回退至虚拟屏通用托管，并与 NapCat 互斥防冲突。
+
+### 6. 主动守护、系统健康自管与内置 Skills
+- **未保存文件自动保存（`UnsavedFileGuard`）**：无障碍监听未保存关闭确认弹窗并自动点击保存，同时唤醒 AI 按当前人格生成动态邀功提示。
+- **系统健康感知（`SystemHealthManager`）**：将手机内存占用与 CPU 负载暴露给 AI，使其可按需执行安全的内存回收或定位异常高负载进程。
+- **随包内置 Skills（`app/src/main/assets/daemon/skills/` 与 `openclaw/overrides/skills/`）**：
+  - `anti-stall-progression`：消除情景对话中的反复确认与原地踏步；
+  - `credit-claiming-praise`：自动保存与主动协助后的人格化邀功互动；
+  - `qq-hybrid-hosting`：QQ NapCat 专属托管与通用虚拟屏协同策略；
+  - `system-health-care`：内存/CPU 健康监测与自维护策略。
+- **插件与远程访问**：支持 OpenClaw 插件 ZIP 导入、启停与热重载，并提供可选的局域网 / Tailscale 远程 Web 控制台。
+
+---
+
+## 架构概览
 
 ```text
-app/src/main/assets/openclaw/runtime.bundle.zip
++-------------------------------------------------------------------+
+|  Web Console (daemon/web)  &  悬浮球 / AI 浏览器 (Android UI)       |
++-------------------------------------------------------------------+
+                | HTTP / SSE (127.0.0.1:18790)          | Binder / Intent
+                v                                       v
++-------------------------------------+   +-------------------------+
+|  Jarvis Daemon v2 (Node.js)         |   |  Android 原生桥接服务     |
+|  - turn-router / agent-loop         |<->|  - DeviceCapabilityBridge|
+|  - persona / memory / state engine  |   |  - Root / Shizuku 执行层 |
+|  - scheduler / web-search / skills  |   |  - 无障碍 / 通知 / OCR   |
++-------------------------------------+   |  - 虚拟屏 / NapCat 桥接  |
+                | Local Gateway           +-------------------------+
+                v
++-------------------------------------------------------------------+
+|  内嵌 OpenClaw Runtime (Android arm64 Node 24.18 + OpenClaw 2026.9.7) |
+|  - jarvis-device-bridge 插件 & android-compat 兼容层               |
++-------------------------------------------------------------------+
 ```
 
-归档必须包含以下文件，并且 `node` 是 Android bionic 可执行文件：
+---
+
+## 运行模式与权限支持
+
+| 能力项 | 仅基础权限（无障碍/通知/悬浮窗） | Shizuku 模式（免 Root） | Root 模式（`uid=0`） |
+| --- | :---: | :---: | :---: |
+| 对话伴侣、记忆、AI 浏览器、实时搜索 | ✅ | ✅ | ✅ |
+| 悬浮助手球、语音输入与 TTS 朗读 | ✅ | ✅ | ✅ |
+| 无障碍点击/识屏、未保存文件自动保存 | ✅ | ✅ | ✅ |
+| Shell 截屏、精准输入、无障碍自启保活 | ❌ | ✅ | ✅ |
+| 系统负载排查与受控进程清理 | 部分 | ✅（Shell 权限范围） | ✅（完整权限） |
+| 底层 Root 专属操作与系统级托管 | ❌ | ❌ | ✅ |
+
+---
+
+## 仓库目录结构
 
 ```text
-node                  # Android arm64 Node.js >=24.16
-openclaw.mjs          # OpenClaw 2026.9.7 入口
-node_modules/         # 在 Android arm64 上安装/编译后的依赖
+app/
+├── build.gradle.kts                      # Android 配置 (compileSdk 35, minSdk 26, arm64-v8a)
+└── src/
+    ├── main/
+    │   ├── aidl/                         # Shizuku UserService AIDL 接口
+    │   ├── assets/
+    │   │   ├── daemon/                   # Jarvis Daemon v2 (core / skills / web)
+    │   │   ├── openclaw/                 # 内嵌 runtime.bundle.zip 与 Android overrides
+    │   │   └── remote/                   # 远程 Web 控制台静态页
+    │   ├── java/com/jarvis/app/          # MainActivity、JarvisApplication 与 runtime/ 桥接层
+    │   └── res/                          # 图标、通知矢量图标与视觉资源
+    └── test/
+        ├── java/                         # JUnit 单元测试 (Shizuku / VoiceEngine 等)
+        └── node/                         # Node.js 单元测试 (Daemon / UI / 路由等)
+docs/                                     # 架构设计、可行性评审与问题修复记录
+tools/                                    # Android arm64 Runtime 组装脚本与美术辅助脚本
+CHANGELOG.md                              # 版本变更记录
 ```
 
-Jarvis 首次启动会安全解压该归档到 `files/jarvis/runtime`，校验路径不允许越界，并启动：
+---
 
-```text
-node openclaw.mjs gateway --bind loopback
+## 开发与构建
+
+### 环境要求
+- **JDK 17**
+- **Android SDK**（`compileSdk = 35`、`minSdk = 26`，目标 ABI：`arm64-v8a`）
+- **Node.js**（用于运行本地 `node --test` 单元测试）
+
+### 命令行构建
+
+```powershell
+# 构建 Debug APK（输出：app/build/outputs/apk/debug/app-debug.apk）
+.\gradlew.bat :app:assembleDebug --no-daemon
+
+# 构建 Release APK（已开启 R8 压缩与资源裁剪）
+.\gradlew.bat :app:assembleRelease --no-daemon
 ```
 
-当前 APK 已携带一个约 223 MB 的 Android arm64 候选归档，包含官方 Termux Node.js 24.18.0 bionic 二进制、运行库、OpenClaw 2026.9.7 和依赖。启动器会自动解压并优先启动它；如果实机上的原生依赖或动态链接失败，设置页仍提供 Termux 备用部署。该候选包需要在至少一台 Android arm64 设备上完成 Gateway 健康检查后，才能作为正式发布包。
+### 运行测试
 
-重新获取并组装候选归档：
+```powershell
+# Android 单元测试
+.\gradlew.bat :app:testDebugUnitTest --no-daemon
+
+# Daemon & Web Console 单元测试
+node --test app/src/test/node/*.test.mjs
+```
+
+### 内嵌 OpenClaw Runtime 归档
+OpenClaw 上游固定在 `2026.9.7`（commit `c074824a27c96d3983043f9eeb33823cd1772d8c`，MIT License）。如需重新拉取并组装 Android arm64 运行时归档至 `app/src/main/assets/openclaw/runtime.bundle.zip`，可运行：
 
 ```powershell
 .\tools\fetch-android-runtime.ps1
 ```
 
-该脚本固定下载 URL 和 SHA-256，使用官方 Termux aarch64 Node 包；OpenClaw 依赖在 Windows 上只用于组装，最终的 `node-pty`、`koffi` 等原生模块仍必须在 Android arm64 真机验证。归档约 223 MB，建议通过 Git LFS 或 Release artifact 分发。
+首次启动时，Jarvis 会自动校验并安全解压归档至应用私有目录，并递归同步 `openclaw/overrides` 中的内置插件、Skills 与 Android 兼容补丁；若设备不支持内嵌运行时，设置页仍支持切换至 Termux 备用部署。
 
-OpenClaw 访问 Android 软硬件通过 `DeviceCapabilityBridge` 的能力协议完成。摄像头、无障碍、OCR、通知和 root helper 必须分别授予 Android 权限，并经过 Jarvis 的风险确认和审计日志；root 权限本身不会绕过 Android 沙盒、SELinux 或硬件专属权限。
+---
 
-内置归档还包含 `jarvis-device-bridge` OpenClaw 插件。Gateway 启动时通过 `openclaw-home/openclaw.json` 加载它，模型工具列表会出现 `jarvis_device_info`、`jarvis_camera_capture`、`jarvis_accessibility_inspect`、`jarvis_accessibility_click`、`jarvis_ocr_read`、`jarvis_notification_read` 和 `jarvis_root_exec`，每个调用都经过本地 Bridge。
+## 更多文档
 
-当前已接通的能力：
-
-- `device.info`：设备桥接健康检查。
-- `camera.capture`：请求相机权限并调起系统相机，图片保存到 Jarvis 私有 captures 目录。
-- `accessibility.inspect`：读取当前无障碍节点文字。
-- `accessibility.click`：通过无障碍手势提交坐标点击。
-- `ocr.read`：使用无障碍节点文字作为无图像 OCR 的前置结果。
-- `notification.read`：读取 Jarvis 通知监听服务缓存的最近通知。
-- `root.exec`：仅在明确批准后执行，并写入审计日志。
-
-纯图像 OCR、QQ 专用适配器和更细粒度的 root 工具仍需按设备和应用逐项验证，不能仅靠一个 root 开关保证所有软件兼容。
-
-## 打开与构建
-
-用 Android Studio 打开 `D:\Jarvis`，等待 Gradle 同步后运行 `app` 配置。命令行构建：
-
-```powershell
-$env:JAVA_HOME = "D:\JDK"
-$env:ANDROID_SDK_ROOT = "C:\Users\lenovo\AppData\Local\Android\Sdk"
-.\gradlew.bat :app:assembleDebug --no-daemon
-```
-
-Debug APK：`app/build/outputs/apk/debug/app-debug.apk`
-
-## 主题阵容与 mist_night
-
-主题阵容为 4+1「冷雾」：
-
-| 主题 id | 名称 | 本轮变化 |
-| --- | --- | --- |
-| `deep_night` | 深海夜航 | 微调 |
-| `ink_moon` | 水墨山月 | 微调 |
-| `sakura_night` | 樱夜校园 | 降甜 |
-| `paper_minimal` | 纸感极简 | 改走冷雾浅色 |
-| `mist_night` | 雾夜缠影 | 新增（`morning_bento` 已删除） |
-
-`mist_night`（雾夜缠影，「雾蓝 · 玻璃棱边」）以玻璃/霜/呼吸感作为全局视觉：毛玻璃卡片（API31+ blur+saturation，低版本回退）、1dp 白 6% 内描边、5s 呼吸光点、180–240ms 柔和进出场与 0.98 软按压；深底 #0F1218 / 浅底 #F4F5F9、主色雾蓝 #8FA8C8。
-
-### 插画管线（mist_night v3，一行命令）
-
-NoobAI-XL + add-detail-xl LoRA(0.5)、hires 1.25x、32 步 / CFG 6 / DPM++ 2M Karras、clip_skip 2；tint 0.08→0.16 色调融合；mist 边界提示词解封（仅个人使用）。源图在 `artwork/themes-v2/mist_night/`，产物 webp 落 `app/src/main/res/drawable-nodpi/theme_mist_night_*.webp`。
-
-```powershell
-& "D:\sd-webui-aki(1)\sd-webui-aki-v4.11.1-cu128\python\python.exe" tools/generate-theme-v2.py --theme mist_night   # 资源闸门：powershell -File artwork/themes-v2/verify_assets.ps1 需 BUDGET_ALL_OK
-```
-
-### 双人插画双图裁切
-
-同一张任务插画出两份产物：`task_wide`（1536x640 双人构图）供横屏，`task_tall` 取其右三分之一纯裁切（480x640）供竖屏——横屏用 wide、竖屏用 tall，纯裁切零拉伸。
-
-## 当前首步范围
-
-- Jarvis 主界面和四个入口：对话、任务、工作区、设置。
-- 本地配置保存：限制模式、root 模式、QQ 命令通道开关和命令前缀。
-- root 完全模式的三秒警告弹窗。
-- OpenAI-compatible 对话模型请求，支持模型回退链、API Key、全局提示词和世界书。
-- 独立识图模型配置，Base URL、API Key 和模型名为空时继承对话模型。
-- 深度思考开关和 `off`、`minimal`、`low`、`medium`、`high`、`max` 六档 `reasoning_effort`。
-- AI Classroom 兼容 JSON 导入/导出；可直接导入其 classes JSON 的第一个课堂配置。
-- OpenClaw version pin, private runtime directories, Bridge Token, root probe, and plugin directory bootstrap.
-- Plugin manifest parsing, HTTPS download, and SHA-256 verification.
-- 设计基线见 `docs/openclaw-root-agent-design.md`。
-
-## 后续实现顺序
-
-1. Android Keystore、模型网关流式响应和视觉请求在设备能力桥中的进一步编排。
-2. 全局/工作区人格、世界书、示例和记忆。
-3. Tool Broker、审计日志和权限确认状态机。
-4. NotificationListener、Accessibility、OCR/CV 和通用应用自动化。
-5. QQ 命令通道与普通消息分流。
-6. 受限 `su` helper、标准/完全 root 模式和后台任务。
+- 版本更新记录：[CHANGELOG.md](CHANGELOG.md)
+- 架构与设计基线：[docs/openclaw-root-agent-design.md](docs/openclaw-root-agent-design.md)
+- 插件管理说明：[docs/plugin-management.md](docs/plugin-management.md)
+- 运行时工具清单：[docs/runtime-tools.md](docs/runtime-tools.md)
+- 前台服务超时修复说明：[docs/foreground-service-timeout-fix.md](docs/foreground-service-timeout-fix.md)
