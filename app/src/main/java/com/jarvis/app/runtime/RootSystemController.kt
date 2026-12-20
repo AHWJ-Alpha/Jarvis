@@ -21,11 +21,10 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * 系统级 Root 接管控制器：
- * 1. 常驻极速 Root Shell 管道（PersistentRootShell）：复用同一个 uid=0 进程，避免每次点击/命令 fork 新 su 的 150ms 开销。
- * 2. 一键全权限自授（grantAllPermissions）：用 root 自动开启无障碍、通知访问、悬浮窗、相机/录音权限及省电白名单。
- * 3. KernelSU (SukiSU) / Magisk 特权与看门狗模块生成与安装（installSystemModule）：
- *    在 /data/adb/modules/jarvis_system_privilege 部署系统白名单、特权 XML 与后台看门狗 service.sh，防止国产 ROM 杀后台或断无障碍。
+ * 系统级 Root / Shizuku 统一特权接管控制器：
+ * 1. 自动识别并协同双通道：Root (uid=0) 常驻 su 管道 与 Shizuku (uid=2000/0) AIDL UserService 管道；
+ * 2. 一键全权限自授（grantAllPermissions）：通过 Root 或 Shizuku 自动开启无障碍、通知访问、悬浮窗、相机/录音权限及省电白名单；
+ * 3. KernelSU (SukiSU) / Magisk 特权与看门狗模块生成与安装（installSystemModule，需 uid=0 Root）。
  */
 object RootSystemController {
     private val shellLock = Any()
@@ -33,17 +32,85 @@ object RootSystemController {
     private const val MODULE_DIR = "/data/adb/modules/$MODULE_ID"
     private const val EOF_SENTINEL = "\u0000__JARVIS_ROOT_EOF__\u0000"
 
+    @Volatile private var appContextRef: Context? = null
+    @Volatile private var cachedRootAvailable: Boolean? = null
     @Volatile private var persistentProcess: java.lang.Process? = null
     @Volatile private var persistentWriter: OutputStreamWriter? = null
     @Volatile private var persistentLineQueue: LinkedBlockingQueue<String>? = null
     @Volatile private var persistentReaderThread: Thread? = null
 
+    internal fun selectPrivilegedBackend(
+        rootMode: Int,
+        rootAvailable: Boolean,
+        shizukuGranted: Boolean,
+        shizukuUid: Int = 2000
+    ): PrivilegedBackend = when {
+        rootMode == 2 && rootAvailable -> PrivilegedBackend.ROOT
+        shizukuGranted -> if (shizukuUid == 0) PrivilegedBackend.ROOT else PrivilegedBackend.SHIZUKU
+        rootMode == 2 -> PrivilegedBackend.ROOT
+        else -> PrivilegedBackend.NONE
+    }
+
+    internal fun isRootOnlyAction(action: String): Boolean =
+        action.trim().lowercase() in setOf("install_module", "remove_module")
+
+    fun activeBackend(context: Context? = null): PrivilegedBackend {
+        context?.applicationContext?.let {
+            appContextRef = it
+            ShizukuBridge.initPackage(it)
+        }
+        val ctx = context?.applicationContext ?: appContextRef
+        val rootMode = ctx?.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE)?.getInt("rootMode", 1) ?: 1
+        val shizukuGranted = ShizukuBridge.isReady()
+        val shizukuUid = if (shizukuGranted) ShizukuBridge.shizukuUid() else 2000
+        val rootAliveOrPossible = persistentProcess?.isAlive == true || cachedRootAvailable != false
+        return selectPrivilegedBackend(
+            rootMode = rootMode,
+            rootAvailable = rootAliveOrPossible,
+            shizukuGranted = shizukuGranted,
+            shizukuUid = shizukuUid
+        )
+    }
+
+    fun hasPrivilegedShell(context: Context): Boolean {
+        appContextRef = context.applicationContext
+        ShizukuBridge.initPackage(context)
+        return isFullRoot(context) || ShizukuBridge.isReady()
+    }
+
     fun executeCapability(context: Context, arguments: JSONObject): CapabilityResult {
         val appContext = context.applicationContext
+        appContextRef = appContext
+        ShizukuBridge.initPackage(appContext)
         val fullRoot = isFullRoot(appContext)
+        val shizukuReady = ShizukuBridge.isReady()
         val action = arguments.optString("action", "status").trim().lowercase()
-        if (!fullRoot && action != "status") {
-            return CapabilityResult(false, "系统级 Root 接管需要先在设置中开启 root 完全模式")
+        if (action == "request_shizuku") {
+            val requested = ShizukuBridge.requestPermission()
+            val status = inspectSystemStatus(appContext)
+            return CapabilityResult(
+                requested || ShizukuBridge.isReady(),
+                when {
+                    ShizukuBridge.isReady() -> "Shizuku 已授权并就绪（UID=${ShizukuBridge.shizukuUid()}）"
+                    requested -> "已向系统发起 Shizuku 授权弹窗，请在手机上点击“始终允许”"
+                    !ShizukuBridge.isInstalled(appContext) -> "未检测到 Shizuku 应用，请先安装并启动 Shizuku"
+                    else -> "Shizuku 服务未运行，请先通过无线调试激活 Shizuku"
+                },
+                status.data
+            )
+        }
+        if (isRootOnlyAction(action)) {
+            val trueRoot = (fullRoot && cachedRootAvailable != false) ||
+                (shizukuReady && ShizukuBridge.shizukuUid() == 0)
+            if (!trueRoot) {
+                return CapabilityResult(
+                    false,
+                    "写入 /data/adb/modules 系统级防杀模块需要 uid=0 Root 权限；当前设备可用 Shizuku 自动授予权限、启动虚拟屏与管理应用进程。"
+                )
+            }
+        }
+        if (!fullRoot && !shizukuReady && action != "status") {
+            return CapabilityResult(false, "需要先授权 Shizuku 或在设置中开启 root 完全模式")
         }
         return when (action) {
             "status" -> inspectSystemStatus(appContext)
@@ -55,7 +122,7 @@ object RootSystemController {
                 if (cmd.isBlank()) CapabilityResult(false, "fast_exec 需要提供 command")
                 else {
                     val (ok, out) = execFast(cmd, arguments.optLong("timeoutMs", 8_000L).coerceIn(500L, 30_000L))
-                    CapabilityResult(ok, out.ifBlank { "命令已通过常驻 Root 管道执行" }, JSONObject().put("output", out))
+                    CapabilityResult(ok, out.ifBlank { "命令已通过特权管道执行" }, JSONObject().put("output", out))
                 }
             }
             else -> CapabilityResult(false, "未知的 root.system action：$action")
@@ -89,10 +156,20 @@ object RootSystemController {
     }
 
     /**
-     * 通过常驻 su 管道极速执行命令；使用非阻塞队列读取与真实硬超时强杀，防止挂起命令把 shellLock 永久锁死。
+     * 通过常驻 su 管道或 Shizuku UserService 极速执行命令：
+     * - 未 Root 设备已授权 Shizuku 时直接走 Binder IPC（uid=2000），无需 fork su；
+     * - Root 模式下优先走常驻 uid=0 管道，失败且 Shizuku 可用时自动降级到 Shizuku。
      */
     fun execFast(command: String, timeoutMs: Long = 8_000L): Pair<Boolean, String> {
         if (command.isBlank()) return false to "empty command"
+        val backend = activeBackend()
+        if (backend == PrivilegedBackend.SHIZUKU) {
+            return ShizukuBridge.exec(command, timeoutMs)
+        }
+        if (backend == PrivilegedBackend.NONE) {
+            if (ShizukuBridge.isReady()) return ShizukuBridge.exec(command, timeoutMs)
+            return false to "no privileged shell (Root or Shizuku) available"
+        }
         var shouldFallbackOneShot = false
         synchronized(shellLock) {
             val token = "__JARVIS_DONE_${UUID.randomUUID().toString().replace("-", "")}__"
@@ -106,6 +183,7 @@ object RootSystemController {
 
                 val (completed, code, output) = pollUntilToken(queue, token, timeoutMs)
                 if (completed) {
+                    cachedRootAvailable = true
                     return (code == 0) to output
                 }
                 closePersistentShellLocked()
@@ -120,11 +198,47 @@ object RootSystemController {
                 shouldFallbackOneShot = true
             }
         }
-        return if (shouldFallbackOneShot) {
-            execOneShot(command, (timeoutMs / 1000L).coerceAtLeast(2L))
-        } else {
-            false to "root execution aborted"
+        if (shouldFallbackOneShot) {
+            val oneShot = execOneShot(command, (timeoutMs / 1000L).coerceAtLeast(2L))
+            if (oneShot.first || !ShizukuBridge.isReady()) {
+                if (oneShot.first) cachedRootAvailable = true
+                return oneShot
+            }
+            cachedRootAvailable = false
+            return ShizukuBridge.exec(command, timeoutMs)
         }
+        return false to "privileged execution aborted"
+    }
+
+    fun execBinary(command: String, timeoutMs: Long = 6_000L): ByteArray? {
+        if (command.isBlank()) return null
+        val backend = activeBackend()
+        if (backend == PrivilegedBackend.SHIZUKU) {
+            return ShizukuBridge.execBinary(command, timeoutMs)
+        }
+        if (backend == PrivilegedBackend.NONE) {
+            return if (ShizukuBridge.isReady()) ShizukuBridge.execBinary(command, timeoutMs) else null
+        }
+        val suBytes = runCatching {
+            val process = ProcessBuilder("su", "-c", command).start()
+            val bytes = process.inputStream.readBytes()
+            val finished = process.waitFor(timeoutMs.coerceAtLeast(1000L), TimeUnit.MILLISECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                null
+            } else if (process.exitValue() == 0 && bytes.isNotEmpty()) {
+                cachedRootAvailable = true
+                bytes
+            } else {
+                null
+            }
+        }.getOrNull()
+        if (suBytes != null) return suBytes
+        if (ShizukuBridge.isReady()) {
+            cachedRootAvailable = false
+            return ShizukuBridge.execBinary(command, timeoutMs)
+        }
+        return null
     }
 
     private fun ensurePersistentShellLocked() {
@@ -202,29 +316,52 @@ object RootSystemController {
     }.getOrDefault(false to "su execution failed")
 
     fun inspectSystemStatus(context: Context): CapabilityResult {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        ShizukuBridge.initPackage(appCtx)
         val userId = Process.myUid() / 100000
-        val pkg = context.packageName
-        val a11yEnabled = AccessibilityStartupManager(context).isEnabled()
-        val notifEnabled = AutomationManager(context).hasNotificationAccess()
-        val overlayEnabled = Settings.canDrawOverlays(context)
-        val cameraGranted = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        val audioGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val pkg = appCtx.packageName
+        val a11yEnabled = AccessibilityStartupManager(appCtx).isEnabled()
+        val notifEnabled = AutomationManager(appCtx).hasNotificationAccess()
+        val overlayEnabled = Settings.canDrawOverlays(appCtx)
+        val cameraGranted = appCtx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val audioGranted = appCtx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val batteryWhitelisted = pm?.isIgnoringBatteryOptimizations(pkg) == true
 
-        val (rootOk, rootInfo) = execFast(
+        val shizukuInstalled = ShizukuBridge.isInstalled(appCtx)
+        val shizukuAlive = ShizukuBridge.isBinderAlive()
+        val shizukuGranted = ShizukuBridge.hasPermission()
+        val shizukuUid = if (shizukuAlive) ShizukuBridge.shizukuUid() else -1
+
+        val (shellOk, shellInfo) = execFast(
             "id; test -d '$MODULE_DIR' && echo MODULE_INSTALLED=1 || echo MODULE_INSTALLED=0; " +
-                "test -x /data/adb/ksu/bin/ksud && echo MANAGER=KernelSU || (command -v magisk >/dev/null 2>&1 && echo MANAGER=Magisk || echo MANAGER=RootShell)",
+                "test -x /data/adb/ksu/bin/ksud && echo MANAGER=KernelSU || (command -v magisk >/dev/null 2>&1 && echo MANAGER=Magisk || echo MANAGER=Shell)",
             5_000L
         )
-        val moduleInstalled = rootInfo.contains("MODULE_INSTALLED=1")
-        val managerName = Regex("MANAGER=([A-Za-z0-9_]+)").find(rootInfo)?.groupValues?.getOrNull(1) ?: "Unknown"
+        val moduleInstalled = shellInfo.contains("MODULE_INSTALLED=1")
+        val managerName = Regex("MANAGER=([A-Za-z0-9_]+)").find(shellInfo)?.groupValues?.getOrNull(1) ?: "Unknown"
+        val isUid0 = shellOk && shellInfo.contains("uid=0")
+        if (isUid0) cachedRootAvailable = true
+        val backend = selectPrivilegedBackend(
+            rootMode = appCtx.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1),
+            rootAvailable = isUid0,
+            shizukuGranted = shizukuGranted,
+            shizukuUid = shizukuUid
+        )
 
         val data = JSONObject()
             .put("androidUserId", userId)
-            .put("rootActive", rootOk && rootInfo.contains("uid=0"))
+            .put("backend", backend.key)
+            .put("backendLabel", backend.label)
+            .put("privilegedActive", isUid0 || (shizukuGranted && shellOk))
+            .put("rootActive", isUid0)
             .put("rootManager", managerName)
             .put("persistentShellAlive", persistentProcess?.isAlive == true)
+            .put("shizukuInstalled", shizukuInstalled)
+            .put("shizukuAlive", shizukuAlive)
+            .put("shizukuGranted", shizukuGranted)
+            .put("shizukuUid", shizukuUid)
             .put("moduleInstalled", moduleInstalled)
             .put("modulePath", MODULE_DIR)
             .put("accessibilityEnabled", a11yEnabled)
@@ -236,27 +373,34 @@ object RootSystemController {
 
         return CapabilityResult(
             true,
-            "Root状态=${data.optBoolean("rootActive")}($managerName)，常驻管道=${data.optBoolean("persistentShellAlive")}，" +
+            "当前特权通道=${backend.label}，Root=${isUid0}($managerName)，Shizuku=${if (shizukuGranted) "已授权(uid=$shizukuUid)" else if (shizukuAlive) "已运行待授权" else "未运行"}，" +
                 "系统模块=${if (moduleInstalled) "已安装" else "未安装"}，无障碍=$a11yEnabled，通知访问=$notifEnabled，悬浮窗=$overlayEnabled，省电白名单=$batteryWhitelisted",
             data
         )
     }
 
     /**
-     * 一键使用 Root 自动为当前 Android 用户的 Jarvis 授予全部系统权限、开启无障碍与通知监听、加入电池优化白名单。
+     * 一键通过 Root 或 Shizuku 自动为当前 Android 用户的 Jarvis 授予全部系统权限、开启无障碍与通知监听、加入电池优化白名单。
      */
     fun grantAllPermissions(context: Context): CapabilityResult {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        ShizukuBridge.initPackage(appCtx)
         val userId = Process.myUid() / 100000
-        val pkg = context.packageName
-        val a11yComp = ComponentName(context, JarvisAccessibilityService::class.java).flattenToString()
-        val notifComp = ComponentName(context, JarvisNotificationListenerService::class.java).flattenToString()
+        val pkg = appCtx.packageName
+        val a11yCompObj = ComponentName(appCtx, JarvisAccessibilityService::class.java)
+        val a11yComp = a11yCompObj.flattenToString()
+        val a11yCompShort = a11yCompObj.flattenToShortString()
+        val notifComp = ComponentName(appCtx, JarvisNotificationListenerService::class.java).flattenToString()
 
         val script = buildString {
-            // 1. 常规运行时权限
+            // 1. 先放开 Android 13+ 受限设置并授予常规运行时权限
+            appendLine("appops set --user $userId $pkg ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null || true")
             appendLine("pm grant --user $userId $pkg android.permission.CAMERA 2>/dev/null || true")
             appendLine("pm grant --user $userId $pkg android.permission.RECORD_AUDIO 2>/dev/null || true")
             appendLine("pm grant --user $userId $pkg android.permission.POST_NOTIFICATIONS 2>/dev/null || true")
             appendLine("pm grant --user $userId $pkg android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true")
+            appendLine("pm grant --user $userId $pkg android.permission.SYSTEM_ALERT_WINDOW 2>/dev/null || true")
             // 2. AppOps 特权（悬浮窗、录屏投射、后台活跃）
             appendLine("appops set --user $userId $pkg SYSTEM_ALERT_WINDOW allow 2>/dev/null || true")
             appendLine("appops set --user $userId $pkg PROJECT_MEDIA allow 2>/dev/null || true")
@@ -270,7 +414,7 @@ object RootSystemController {
             appendLine("cur_a11y=\$(settings --user $userId get secure enabled_accessibility_services 2>/dev/null)")
             appendLine("if [ \"\$cur_a11y\" = \"null\" ] || [ -z \"\$cur_a11y\" ]; then")
             appendLine("  settings --user $userId put secure enabled_accessibility_services '$a11yComp'")
-            appendLine("elif ! echo \"\$cur_a11y\" | grep -q '$a11yComp'; then")
+            appendLine("elif ! echo \"\$cur_a11y\" | grep -qE '$a11yComp|$a11yCompShort'; then")
             appendLine("  settings --user $userId put secure enabled_accessibility_services \"\${cur_a11y}:$a11yComp\"")
             appendLine("fi")
             appendLine("settings --user $userId put secure accessibility_enabled 1")
@@ -286,12 +430,54 @@ object RootSystemController {
         }
 
         val (ok, out) = execFast(script, 12_000L)
-        val status = inspectSystemStatus(context)
-        return CapabilityResult(
-            ok && out.contains("GRANT_ALL_OK"),
-            "已通过 Root 一键开启全部权限并加入省电白名单：${status.message}",
-            status.data
+        if (!AccessibilityStartupManager(appCtx).isEnabled()) {
+            runCatching {
+                val cr = appCtx.contentResolver
+                val cur = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().trim()
+                val next = when {
+                    cur.isBlank() || cur == "null" -> a11yComp
+                    cur.split(':').any { ComponentName.unflattenFromString(it) == ComponentName.unflattenFromString(a11yComp) } -> cur
+                    else -> "$cur:$a11yComp"
+                }
+                Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, next)
+                Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            }
+        }
+
+        val status = inspectSystemStatus(appCtx)
+        val data = status.data ?: JSONObject()
+        val backendLabel = data.optString("backendLabel", "特权通道")
+        val manualList = computeManualRequiredPermissions(
+            accessibilityEnabled = data.optBoolean("accessibilityEnabled", false),
+            overlayGranted = data.optBoolean("overlayGranted", false),
+            notificationAccessEnabled = data.optBoolean("notificationAccessEnabled", false),
+            batteryOptimizationIgnored = data.optBoolean("batteryOptimizationIgnored", false)
         )
+        data.put("manualRequired", org.json.JSONArray(manualList))
+        val msg = formatGrantAllMessage(backendLabel, manualList, status.message)
+        return CapabilityResult(ok && out.contains("GRANT_ALL_OK"), msg, data)
+    }
+
+    internal fun computeManualRequiredPermissions(
+        accessibilityEnabled: Boolean,
+        overlayGranted: Boolean,
+        notificationAccessEnabled: Boolean,
+        batteryOptimizationIgnored: Boolean
+    ): List<String> = buildList {
+        if (!accessibilityEnabled) add("无障碍")
+        if (!overlayGranted) add("悬浮窗")
+        if (!notificationAccessEnabled) add("通知访问")
+        if (!batteryOptimizationIgnored) add("省电白名单")
+    }
+
+    internal fun formatGrantAllMessage(
+        backendLabel: String,
+        manualList: List<String>,
+        statusSummary: String
+    ): String = if (manualList.isEmpty()) {
+        "已通过 $backendLabel 一键开启全部权限并加入省电白名单：$statusSummary"
+    } else {
+        "已通过 $backendLabel 自动开启部分权限（剩余项受系统 ROM 限制需手动开启：${manualList.joinToString("、")}）：$statusSummary"
     }
 
     /**

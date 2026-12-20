@@ -67,8 +67,8 @@ internal enum class XiaoAiIconKind {
 }
 
 internal object XiaoAiOverlayTheme {
-    val IRIDESCENT_RIM = intArrayOf(0xB838BDF8.toInt(), 0xC86366F1.toInt(), 0xD0A855F7.toInt(), 0xB8F472B6.toInt())
-    val ROSE_RIM = intArrayOf(0xCCFB7185.toInt(), 0xD8EC4899.toInt(), 0xCCA855F7.toInt())
+    val IRIDESCENT_RIM = intArrayOf(0xB838BDF8.toInt(), 0xD02563EB.toInt(), 0xC80EA5E9.toInt(), 0xB860A5FA.toInt())
+    val ROSE_RIM = intArrayOf(0xCCFB7185.toInt(), 0xD8EC4899.toInt(), 0xCCF43F5E.toInt())
     val GHOST_RIM = intArrayOf(0xCCF43F5E.toInt(), 0xCCB91C1C.toInt(), 0xCC7C3AED.toInt())
     val GLITCH_RIM = intArrayOf(0xCC22D3EE.toInt(), 0xCC10B981.toInt(), 0xCC6366F1.toInt())
     val QUESTION_RIM = intArrayOf(0xCC38BDF8.toInt(), 0xCC4F6EF7.toInt(), 0xCC818CF8.toInt())
@@ -85,15 +85,15 @@ internal object XiaoAiOverlayTheme {
             borderSubtle = 0x2294A3B8.toInt(),
             textPrimary = 0xFFEEF3FF.toInt(),
             textMuted = 0xFF98A8C7.toInt(),
-            accent = 0xFF7C9BFF.toInt(),
-            accentSoft = 0x2E7C9BFF.toInt(),
+            accent = 0xFF60A5FA.toInt(),
+            accentSoft = 0x2E3B82F6.toInt(),
             rose = 0xFFF472B6.toInt(),
             roseSoft = 0x2EF472B6.toInt(),
             red = 0xFFF87171.toInt(),
             redSoft = 0x2EF87171.toInt(),
             scrim = 0x7A050814.toInt(),
             handleColor = 0x44CBD5E1.toInt(),
-            ripple = 0x3D7C9BFF.toInt()
+            ripple = 0x3D60A5FA.toInt()
         )
     } else {
         XiaoAiOverlayPalette(
@@ -107,15 +107,15 @@ internal object XiaoAiOverlayTheme {
             borderSubtle = 0x1F6376A5.toInt(),
             textPrimary = 0xFF161E31.toInt(),
             textMuted = 0xFF5D6C89.toInt(),
-            accent = 0xFF4F6EF7.toInt(),
-            accentSoft = 0x204F6EF7.toInt(),
+            accent = 0xFF2563EB.toInt(),
+            accentSoft = 0x202563EB.toInt(),
             rose = 0xFFDB2777.toInt(),
             roseSoft = 0x1FDB2777.toInt(),
             red = 0xFFDC2626.toInt(),
             redSoft = 0x1FDC2626.toInt(),
             scrim = 0x520F172A.toInt(),
             handleColor = 0x385D6C89.toInt(),
-            ripple = 0x334F6EF7.toInt()
+            ripple = 0x332563EB.toInt()
         )
     }
 
@@ -546,7 +546,7 @@ internal class XiaoAiVoiceWaveformView(context: Context) : View(context) {
 
         paint.shader = LinearGradient(
             0f, 0f, w, h,
-            intArrayOf(0xFF38BDF8.toInt(), 0xFF6366F1.toInt(), 0xFFA855F7.toInt(), 0xFFF472B6.toInt()),
+            intArrayOf(0xFF38BDF8.toInt(), 0xFF2563EB.toInt(), 0xFF0EA5E9.toInt(), 0xFF60A5FA.toInt()),
             null,
             Shader.TileMode.CLAMP
         )

@@ -415,6 +415,7 @@ object DaemonClient {
         source: String = "floating",
         onDelta: (String) -> Unit = {},
         onTool: (String) -> Unit = {},
+        onThinking: ((String) -> Unit)? = null,
         onCancelHook: ((() -> Unit) -> Unit)? = null
     ): String {
         val token = BootstrapController(context).daemonToken()
@@ -427,6 +428,7 @@ object DaemonClient {
         val finalRef = AtomicReference<String?>(null)
         val connRef = AtomicReference<HttpURLConnection?>(null)
         val buf = StringBuilder()
+        val thinkingBuf = StringBuilder()
 
         val cancelFn: () -> Unit = {
             if (cancelled.compareAndSet(false, true)) {
@@ -485,6 +487,13 @@ object DaemonClient {
                                             if (delta.isNotEmpty()) {
                                                 buf.append(delta)
                                                 onDelta(buf.toString())
+                                            }
+                                        }
+                                        "thinking_delta" -> {
+                                            val delta = payloadData?.optString("delta").orEmpty()
+                                            if (delta.isNotEmpty()) {
+                                                thinkingBuf.append(delta)
+                                                onThinking?.invoke(thinkingBuf.toString())
                                             }
                                         }
                                         "tool_call" -> {
@@ -639,6 +648,34 @@ object DaemonClient {
             if (code !in 200..299) return@runCatching null
             val obj = JSONObject(raw)
             if (obj.optBoolean("ok", false)) obj.optJSONObject("decision") else null
+        }.getOrNull()
+    }
+
+    fun runChatGuardAgent(
+        context: Context,
+        payload: JSONObject,
+        timeoutMs: Int = 50_000
+    ): JSONObject? {
+        val token = BootstrapController(context).daemonToken()
+        if (token.isBlank()) return null
+        val conn = runCatching {
+            (URL("$BASE_URL/internal/chat-guard-act").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 4000
+                readTimeout = timeoutMs.coerceIn(10_000, 90_000)
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+        }.getOrNull() ?: return null
+        return runCatching {
+            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { it.write(payload.toString()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val raw = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299) return@runCatching null
+            JSONObject(raw)
         }.getOrNull()
     }
 

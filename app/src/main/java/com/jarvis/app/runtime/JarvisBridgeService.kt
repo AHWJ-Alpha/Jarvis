@@ -9,8 +9,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -35,6 +38,21 @@ class JarvisBridgeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var lastSyncedSignature: String = ""
     @Volatile private var foregroundDeclared: Boolean = false
+    private val accessibilityObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            super.onChange(selfChange)
+            val a11y = AccessibilityStartupManager(this@JarvisBridgeService)
+            if (a11y.autoConnect && !a11y.isEnabled()) {
+                if (!a11y.restoreViaWriteSecureSettings()) {
+                    a11y.ensureKeepAliveInBackground(
+                        this@JarvisBridgeService,
+                        throttleMs = AccessibilityStartupManager.OBSERVER_HEAL_THROTTLE_MS
+                    )
+                }
+                Log.i("JarvisGuard24h", "ContentObserver detected accessibility cleared -> triggered instant restore")
+            }
+        }
+    }
 
     private fun postDeviceEventToDaemon(payload: JSONObject) {
         scope.launch {
@@ -181,11 +199,13 @@ class JarvisBridgeService : Service() {
         }
         scope.launch {
             val fullRoot = getSharedPreferences("jarvis_config", MODE_PRIVATE).getInt("rootMode", 1) == 2
-            if (fullRoot) {
+            val hasPrivileged = RootSystemController.hasPrivilegedShell(this@JarvisBridgeService)
+            if (hasPrivileged) {
                 runCatching { RootSystemController.grantAllPermissions(this@JarvisBridgeService) }
+                runCatching { ChatGuard24hManager.apply24hKeepAlive(this@JarvisBridgeService) }
                 val a11y = AccessibilityStartupManager(this@JarvisBridgeService)
-                if (a11y.autoConnect && !a11y.isEnabled()) {
-                    val msg = a11y.connectWithRoot()
+                if (a11y.autoConnect && (!a11y.isEnabled() || !a11y.isServiceBound())) {
+                    val msg = a11y.ensureAliveWithPrivilegedShell()
                     Log.i("JarvisBridge", "Startup accessibility reconnect: $msg")
                 }
                 ensureFloatingAssistantRestored()
@@ -211,6 +231,13 @@ class JarvisBridgeService : Service() {
         }
         startProactiveHeartbeatLoop()
         runCatching { ScreenshotWatcher.start(this) }
+        runCatching {
+            contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+                false,
+                accessibilityObserver
+            )
+        }
     }
 
     private fun startProactiveHeartbeatLoop() {
@@ -223,25 +250,27 @@ class JarvisBridgeService : Service() {
             var consecutiveCriticalHealth = 0
             var lastAutoTrimMs = 0L
             while (isActive) {
-                var nextDelayMs = 90_000L
+                var nextDelayMs = 30_000L
                 val now = System.currentTimeMillis()
                 runCatching {
                     val dev = CognitiveWorldModel.refreshDeviceFacts(this@JarvisBridgeService)
                     syncDeviceFactsToDaemon("heartbeat", force = false)
                     val butlerOn = ButlerEventHub.loadConfig(this@JarvisBridgeService).enabled
                     val guardOn = ChatGuard24hManager.loadConfig(this@JarvisBridgeService).enabled
+                    ShizukuBridge.initPackage(this@JarvisBridgeService)
                     val fullRoot = getSharedPreferences("jarvis_config", MODE_PRIVATE).getInt("rootMode", 1) == 2
+                    val shizukuReady = ShizukuBridge.isReady()
                     val engine = JarvisDaemonProcessManager.readConfiguredEngine(File(filesDir, "jarvis/data"))
                     val hasActiveWork = DaemonClient.hasActiveRun(this@JarvisBridgeService) ||
                         VirtualDisplayController.isAnyTakeoverActive() ||
                         FloatingAssistantController.snapshot.busy
 
-                    // 1. 24h 无障碍防断看门狗：Root 完全模式下发现无障碍被系统悄悄关掉时自动秒连
-                    if (fullRoot && (butlerOn || guardOn)) {
-                        val a11y = AccessibilityStartupManager(this@JarvisBridgeService)
-                        if (!a11y.isEnabled()) {
-                            val msg = a11y.connectWithRoot()
-                            Log.i("JarvisGuard24h", "Accessibility auto-reconnect: $msg")
+                    // 1. 长时无障碍防断看门狗：Root 或 Shizuku 已就绪时同时检测配置开关与 Binder 存活性，掉线即刻自动恢复
+                    val a11y = AccessibilityStartupManager(this@JarvisBridgeService)
+                    if (a11y.autoConnect && (fullRoot || shizukuReady)) {
+                        if (!a11y.isEnabled() || !a11y.isServiceBound()) {
+                            val msg = a11y.ensureAliveWithPrivilegedShell()
+                            Log.i("JarvisGuard24h", "Accessibility auto-keepalive: $msg")
                         }
                     }
                     ensureFloatingAssistantRestored()
@@ -251,14 +280,14 @@ class JarvisBridgeService : Service() {
                         ButlerEventHub.tickActiveSession(this@JarvisBridgeService)
                     }
 
-                    // 3. OpenClaw Gateway 内存/休眠自适应与看门狗（空闲休眠省 1GB RAM；仅 openclaw 引擎且亮屏需用时自动拉起）
+                    // 3. OpenClaw Gateway 内存/休眠自适应与看门狗（空闲休眠省 1GB RAM；openclaw 引擎且亮屏时自动拉起保持随时可用）
                     val gw = OpenClawProcessManager.get(this@JarvisBridgeService)
                     if (gw.isProcessAlive()) {
                         val memAction = gw.trimOrSleepIfNeeded(screenOn = dev.screenOn, hasActiveWork = hasActiveWork)
                         if (memAction.startsWith("idle_sleep") || memAction.startsWith("recycled")) {
                             Log.i("JarvisGateway", "Memory governor: $memAction")
                         }
-                    } else if (!gw.sleepingByGovernor && engine.equals("openclaw", ignoreCase = true) && (guardOn || butlerOn) && dev.screenOn &&
+                    } else if (!gw.sleepingByGovernor && engine.equals("openclaw", ignoreCase = true) && dev.screenOn &&
                         (!dev.batteryTemperatureC.isFinite() || dev.batteryTemperatureC < 45.0)
                     ) {
                         if (now >= gwNextRetryMs) {
@@ -332,9 +361,9 @@ class JarvisBridgeService : Service() {
                     }
 
                     if (!dev.screenOn) {
-                        nextDelayMs = 300_000L
+                        nextDelayMs = 120_000L
                     } else if (dev.batteryTemperatureC.isFinite() && dev.batteryTemperatureC >= 42.0) {
-                        nextDelayMs = 180_000L
+                        nextDelayMs = 90_000L
                     }
                 }
                 runCatching {
@@ -411,7 +440,7 @@ class JarvisBridgeService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Jarvis 本地桥接", NotificationManager.IMPORTANCE_LOW))
         return NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(com.jarvis.app.R.drawable.ic_notification_jarvis)
             .setContentTitle("Jarvis 本地能力桥接")
             .setContentText("OpenClaw 可以通过本机安全接口请求已授权能力")
             .setOngoing(true)
@@ -430,6 +459,7 @@ class JarvisBridgeService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { contentResolver.unregisterContentObserver(accessibilityObserver) }
         runCatching { NapCatOneBotBridge.stop() }
         runCatching { ScreenshotWatcher.stop(this) }
         runCatching { unregisterReceiver(unlockReceiver) }
@@ -489,6 +519,16 @@ class JarvisBridgeService : Service() {
         internal fun computeRestartBackoffMs(consecutiveFailures: Int): Long {
             val exp = (consecutiveFailures - 1).coerceIn(0, 4)
             return (60_000L shl exp).coerceAtMost(900_000L)
+        }
+
+        fun start(context: Context) {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, JarvisBridgeService::class.java)
+            runCatching {
+                androidx.core.content.ContextCompat.startForegroundService(appCtx, intent)
+            }.onFailure {
+                runCatching { appCtx.startService(intent) }
+            }
         }
     }
 }

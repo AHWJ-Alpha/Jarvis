@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Path
@@ -25,6 +26,7 @@ import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class OcrLineBox(
     val text: String,
@@ -79,8 +81,10 @@ object AccessibilityController {
         val current = service ?: return JSONObject().put("active", false)
         val root = resolveForegroundAppRoot(current)
         val bounds = Rect().also { root?.getBoundsInScreen(it) }
+        val orientation = if (bounds.width() > bounds.height()) "landscape" else "portrait"
         val result = JSONObject().put("active", true)
             .put("package", root?.packageName ?: JSONObject.NULL)
+            .put("orientation", orientation)
             .put("bounds", JSONObject().put("left", bounds.left).put("top", bounds.top)
                 .put("right", bounds.right).put("bottom", bounds.bottom))
             .put("nodes", root?.let { collect(it, bounds) } ?: JSONArray())
@@ -382,8 +386,19 @@ object AccessibilityController {
     fun perform(arguments: JSONObject): CapabilityResult {
         val current = service ?: return CapabilityResult(false, "需要启用无障碍服务")
         val root = resolveForegroundAppRoot(current) ?: return CapabilityResult(false, "当前窗口不可读取")
-        if (root.packageName?.toString() != arguments.optString("package")) return CapabilityResult(false, "当前应用不匹配")
-        val selector = arguments.optJSONObject("selector") ?: return CapabilityResult(false, "缺少 selector")
+        val expectedPkg = arguments.optString("package", "").trim()
+        if (expectedPkg.isNotEmpty() && root.packageName?.toString() != expectedPkg) {
+            return CapabilityResult(false, "当前应用不匹配")
+        }
+        val selector = arguments.optJSONObject("selector") ?: JSONObject().apply {
+            val t = arguments.optString("text", "").trim()
+            val d = arguments.optString("desc", arguments.optString("description", "")).trim()
+            val vid = arguments.optString("viewId", "").trim()
+            if (t.isNotEmpty()) put("text", t)
+            if (d.isNotEmpty()) put("description", d)
+            if (vid.isNotEmpty()) put("viewId", vid)
+        }
+        if (selector.length() == 0) return CapabilityResult(false, "缺少 selector（请提供 text/desc/viewId）")
         val screenBounds = Rect().also { root.getBoundsInScreen(it) }
         val found = mutableListOf<AccessibilityNodeInfo>()
         fun visit(node: AccessibilityNodeInfo) {
@@ -395,9 +410,18 @@ object AccessibilityController {
             for (i in 0 until node.childCount) node.getChild(i)?.let(::visit)
         }
         visit(root)
-        if (found.size != 1) return CapabilityResult(false, "选择器必须恰好匹配一个可见控件，实际 ${found.size} 个")
-        val target = found.single()
-        val ok = when (arguments.optString("action")) {
+        if (found.isEmpty()) return CapabilityResult(false, "选择器必须恰好匹配一个可见控件，实际 0 个")
+        val target = if (arguments.has("index")) {
+            val idx = arguments.optInt("index", -1)
+            if (idx !in found.indices) {
+                return CapabilityResult(false, "index=$idx 超出匹配控件范围（共 ${found.size} 个）")
+            }
+            found[idx]
+        } else {
+            if (found.size != 1) return CapabilityResult(false, "选择器必须恰好匹配一个可见控件，实际 ${found.size} 个")
+            found.single()
+        }
+        val ok = when (arguments.optString("action").trim().lowercase()) {
             "input" -> target.isEditable && arguments.optString("text").length <= 4000 && target.performAction(
                 AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(
                     AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, arguments.optString("text")) })
@@ -409,7 +433,18 @@ object AccessibilityController {
                     bounds.width() > 0 && bounds.height() > 0 && gesture(bounds.exactCenterX(), bounds.exactCenterY())
                 }
             }
-            else -> return CapabilityResult(false, "action 仅支持 click 或 input")
+            "long_press", "long_click" -> {
+                val holdMs = arguments.optLong("durationMs", 3200L).coerceIn(400L, 6000L)
+                val bounds = Rect().also { target.getBoundsInScreen(it) }
+                bounds.width() > 0 && bounds.height() > 0 && gesture(
+                    bounds.exactCenterX(),
+                    bounds.exactCenterY(),
+                    bounds.exactCenterX(),
+                    bounds.exactCenterY(),
+                    holdMs
+                )
+            }
+            else -> return CapabilityResult(false, "action 仅支持 click、long_press 或 input")
         }
         return CapabilityResult(ok, if (ok) "已对唯一匹配控件执行操作；需核实后续界面" else "目标控件拒绝操作")
     }
@@ -444,22 +479,60 @@ object AccessibilityController {
         return submitted && latch.await(duration + 2000, TimeUnit.MILLISECONDS) && completed
     }
 
-    fun click(x: Float, y: Float): Boolean {
-        return gesture(x, y)
+    fun click(x: Float, y: Float, durationMs: Long = 80L): Boolean {
+        return gesture(x, y, x, y, durationMs.coerceIn(50L, 6000L))
     }
 
-    fun input(text: String, context: Context? = null): Boolean {
+    fun input(
+        text: String,
+        context: Context? = null,
+        preferredViewId: String = "",
+        preferBottomNonSearch: Boolean = false
+    ): Boolean {
         val current = service ?: return false
         val root = resolveForegroundAppRoot(current) ?: return false
-        fun editable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-            if (node.isEditable) return node
+        val searchKeywords = listOf("搜索", "search", "查找", "筛选", "query")
+        val editables = mutableListOf<AccessibilityNodeInfo>()
+        fun collectEditables(node: AccessibilityNodeInfo) {
+            if (node.isEditable) editables += node
             for (index in 0 until node.childCount) {
-                node.getChild(index)?.let { editable(it)?.let { found -> return found } }
+                node.getChild(index)?.let(::collectEditables)
             }
-            return null
         }
-        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
-            ?: editable(root) ?: return false
+        collectEditables(root)
+        if (editables.isEmpty()) return false
+
+        fun isSearchBox(n: AccessibilityNodeInfo): Boolean {
+            val hint = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) n.hintText?.toString().orEmpty() else "").lowercase()
+            val desc = n.contentDescription?.toString().orEmpty().lowercase()
+            val vid = n.viewIdResourceName.orEmpty().lowercase()
+            return searchKeywords.any { hint.contains(it) || desc.contains(it) || vid.contains(it) }
+        }
+
+        fun bottomOf(n: AccessibilityNodeInfo): Int {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            return r.bottom
+        }
+
+        val target = when {
+            preferredViewId.isNotBlank() -> {
+                editables.filter { it.viewIdResourceName == preferredViewId }
+                    .maxByOrNull(::bottomOf)
+                    ?: editables.filterNot(::isSearchBox).maxByOrNull(::bottomOf)
+                    ?: editables.last()
+            }
+            preferBottomNonSearch -> {
+                editables.filterNot(::isSearchBox).maxByOrNull(::bottomOf)
+                    ?: editables.maxByOrNull(::bottomOf)
+                    ?: editables.last()
+            }
+            else -> {
+                root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+                    ?: editables.firstOrNull { !isSearchBox(it) }
+                    ?: editables.first()
+            }
+        }
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val setOk = target.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
@@ -542,13 +615,7 @@ object AccessibilityController {
     }
 
     private fun captureDisplay0ViaRootScreencap(): Pair<Bitmap, Int>? = runCatching {
-        val process = ProcessBuilder("su", "-c", "screencap -p").start()
-        val bytes = process.inputStream.readBytes()
-        val finished = process.waitFor(5, TimeUnit.SECONDS)
-        if (!finished) {
-            process.destroyForcibly()
-            return null
-        }
+        val bytes = RootSystemController.execBinary("screencap -p", 5_000L) ?: return null
         if (bytes.size < 128) return null
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
@@ -560,6 +627,78 @@ object AccessibilityController {
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
         bmp to sample
     }.getOrNull()
+
+    /** 对主屏 Bitmap 指定纵向区域运行离线中文 OCR（速度 ~150-250ms/帧，用于视频抽帧字幕速览）。 */
+    fun ocrBitmapRegion(
+        bitmap: Bitmap,
+        context: Context? = null,
+        topRatio: Float = 0f,
+        bottomRatio: Float = 1f,
+        maxLines: Int = 18
+    ): List<String> {
+        val h = bitmap.height
+        val w = bitmap.width
+        if (w <= 0 || h <= 0) return emptyList()
+        val yStart = (h * topRatio.coerceIn(0f, 0.95f)).toInt().coerceIn(0, h - 1)
+        val yEnd = (h * bottomRatio.coerceIn(topRatio + 0.05f, 1f)).toInt().coerceIn(yStart + 1, h)
+        val crop = if (yStart == 0 && yEnd == h) {
+            bitmap
+        } else {
+            runCatching { Bitmap.createBitmap(bitmap, 0, yStart, w, yEnd - yStart) }.getOrNull() ?: bitmap
+        }
+        return try {
+            val recognizer = MlKitSupport.chineseRecognizer(context ?: service)
+            val visionText = Tasks.await(recognizer.process(InputImage.fromBitmap(crop, 0)), 8, TimeUnit.SECONDS)
+            val seen = LinkedHashSet<String>()
+            for (block in visionText.textBlocks) {
+                for (line in block.lines) {
+                    val clean = line.text.trim().replace(Regex("\\s+"), " ").take(100)
+                    if (clean.length >= 2 && seen.add(clean) && seen.size >= maxLines) break
+                }
+                if (seen.size >= maxLines) break
+            }
+            seen.toList()
+        } catch (_: Throwable) {
+            emptyList()
+        } finally {
+            if (crop !== bitmap) runCatching { crop.recycle() }
+        }
+    }
+
+    /** 快速截取主屏单帧 Bitmap（不运行 OCR，供像素级状态检测如 B站三连点亮校验使用）。 */
+    fun captureDisplay0Bitmap(context: Context? = null): Bitmap? {
+        val current = service ?: return null
+        return FloatingAssistantController.withOverlayHiddenForCapture(120L) {
+            var bmp: Bitmap? = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val latch = CountDownLatch(1)
+                val executor = Executors.newSingleThreadExecutor()
+                current.takeScreenshot(0, executor, object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        try {
+                            val wrapped = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                            bmp = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                            runCatching { wrapped?.recycle() }
+                        } catch (_: Throwable) {
+                        } finally {
+                            runCatching { screenshot.hardwareBuffer.close() }
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                })
+                latch.await(6, TimeUnit.SECONDS)
+                executor.shutdownNow()
+            }
+            if (bmp == null && context != null && RootSystemController.hasPrivilegedShell(context)) {
+                bmp = captureDisplay0ViaRootScreencap()?.first
+            }
+            bmp
+        }
+    }
 
     fun screenshotOcr(context: Context? = null): JSONObject {
         val current = service ?: return JSONObject().put("active", false).put("error", "accessibility service inactive")
@@ -605,8 +744,7 @@ object AccessibilityController {
             }
 
             if (bmp == null && context != null) {
-                val fullRoot = context.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1) == 2
-                if (fullRoot) {
+                if (RootSystemController.hasPrivilegedShell(context)) {
                     captureDisplay0ViaRootScreencap()?.let { (decoded, sample) ->
                         bmp = decoded
                         coordScale = sample
@@ -670,11 +808,11 @@ object AccessibilityController {
                 }.orEmpty()
             }.getOrDefault("")
             val itemBounds = Rect().also { item.getBoundsInScreen(it) }
-            val visibleOrInBounds = item.isVisibleToUser ||
-                (!itemBounds.isEmpty && itemBounds.width() > 0 && itemBounds.height() > 0 &&
-                    (screenBounds.isEmpty || Rect.intersects(screenBounds, itemBounds)))
-            val label = extractNodeLabel(text, description, labeledByText, hint)
+            val hasValidBounds = !itemBounds.isEmpty && itemBounds.width() > 0 && itemBounds.height() > 0 &&
+                (screenBounds.isEmpty || Rect.intersects(screenBounds, itemBounds))
             val effectiveCheckable = isToggleControlCheckable(item.isCheckable, item.className?.toString())
+            val visibleOrInBounds = hasValidBounds && (item.isVisibleToUser || item.isEditable || effectiveCheckable)
+            val label = extractNodeLabel(text, description, labeledByText, hint)
             if (shouldIncludeInspectNode(visibleOrInBounds, label, item.isClickable, item.isEditable, effectiveCheckable)) {
                 output.put(describe(item, hint, labeledByText))
             }
@@ -733,6 +871,9 @@ class JarvisAccessibilityService : AccessibilityService() {
     @Volatile private var lastDisplay0CheckPkg = ""
     @Volatile private var lastDisplay0CheckMs = 0L
     @Volatile private var lastDisplay0Visible = true
+    @Volatile private var lastChatGuardSnapshotMs = 0L
+    private val snapshotExecutor = Executors.newSingleThreadExecutor()
+    private val snapshotRunning = AtomicBoolean(false)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -811,6 +952,24 @@ class JarvisAccessibilityService : AccessibilityService() {
                         UnsavedFileGuard.onAccessibilitySnapshot(this, saveRoot, pkg)
                     }
                     runCatching { ButlerEventHub.onForegroundAppObserved(this, pkg, nowMs) }
+                    runCatching {
+                        if (ChatGuard24hManager.isWatchedPackageCandidate(this, pkg) &&
+                            nowMs - lastChatGuardSnapshotMs >= 2_500L &&
+                            snapshotRunning.compareAndSet(false, true)
+                        ) {
+                            lastChatGuardSnapshotMs = nowMs
+                            val pkgCopy = pkg
+                            snapshotExecutor.execute {
+                                try {
+                                    val snap = AccessibilityController.inspect()
+                                    ChatGuard24hManager.onForegroundChatSnapshot(this, pkgCopy, snap, System.currentTimeMillis())
+                                } catch (_: Throwable) {
+                                } finally {
+                                    snapshotRunning.set(false)
+                                }
+                            }
+                        }
+                    }
                 }
                 if (current.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                     runCatching {
@@ -826,10 +985,30 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
     }
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() {
+        if (AccessibilityController.service === this) AccessibilityController.service = null
+        runCatching {
+            val a11y = AccessibilityStartupManager(this)
+            if (a11y.autoConnect) a11y.ensureKeepAliveInBackground(this)
+        }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (AccessibilityController.service === this) AccessibilityController.service = null
+        runCatching {
+            val a11y = AccessibilityStartupManager(this)
+            if (a11y.autoConnect) a11y.ensureKeepAliveInBackground(this)
+        }
+        return super.onUnbind(intent)
+    }
 
     override fun onDestroy() {
+        runCatching { snapshotExecutor.shutdownNow() }
         if (AccessibilityController.service === this) AccessibilityController.service = null
+        runCatching {
+            val a11y = AccessibilityStartupManager(this)
+            if (a11y.autoConnect) a11y.ensureKeepAliveInBackground(this)
+        }
         super.onDestroy()
     }
 }

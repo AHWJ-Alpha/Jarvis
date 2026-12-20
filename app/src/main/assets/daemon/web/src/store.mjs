@@ -1,4 +1,5 @@
 import { apiFetch, connectEventStream, setStoredToken, setUnauthorizedHandler } from "./api.mjs";
+import { DEFAULT_ACCENT_COLOR, applyAccentColor } from "./theme.mjs";
 
 const initialState = {
   ready: false,
@@ -344,9 +345,11 @@ export async function refreshAll() {
         : (sessions.find((s) => !s.archivedAt)?.id || sessions[0]?.id || ""));
 
   const themeMode = setRes.settings?.themeMode || "follow";
+  const accentColor = setRes.settings?.accentColor || DEFAULT_ACCENT_COLOR;
   if (typeof document !== "undefined") {
     document.documentElement.setAttribute("data-theme", themeMode);
   }
+  applyAccentColor(accentColor, themeMode);
   syncNativeTheme(themeMode);
 
   patchState({
@@ -489,9 +492,11 @@ export async function refreshSystemAndSettings() {
     apiFetch("/api/voice/status").catch(() => null)
   ]);
   const themeMode = setRes.settings?.themeMode || "follow";
+  const accentColor = setRes.settings?.accentColor || DEFAULT_ACCENT_COLOR;
   if (typeof document !== "undefined") {
     document.documentElement.setAttribute("data-theme", themeMode);
   }
+  applyAccentColor(accentColor, themeMode);
   syncNativeTheme(themeMode);
   patchState({
     systemStatus: sysRes,

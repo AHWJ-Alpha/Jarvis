@@ -1,5 +1,7 @@
 import { html, render, useEffect, useRef, useState } from "../vendor/preact-htm.mjs";
-import { bootstrapApp, setActiveTab, setTtsState, setVoiceRecordingState, showToast, subscribeStore, syncActiveSessionNow } from "./store.mjs";
+import { bootstrapApp, createNewSession, selectSession, setActiveTab, setTtsState, setVoiceRecordingState, showToast, subscribeStore, syncActiveSessionNow } from "./store.mjs";
+import { DOCK_IDLE_HIDE_MS, shouldRevealDockOnSwipe } from "./dock-motion.mjs";
+import { DEFAULT_ACCENT_COLOR, applyAccentColor } from "./theme.mjs";
 import { AuthGate } from "./views/AuthGate.mjs";
 import { ChatView } from "./views/ChatView.mjs";
 import { PersonaView } from "./views/PersonaView.mjs";
@@ -26,9 +28,63 @@ function App() {
   const [state, setState] = useState(null);
   const [awake, setAwake] = useState(true);
   const [composerFocused, setComposerFocused] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [bottomDockVisible, setBottomDockVisible] = useState(true);
+  const [sessionBarVisible, setSessionBarVisible] = useState(true);
+  const [chatHeaderBusy, setChatHeaderBusy] = useState(false);
   const [dragUi, setDragUi] = useState({ dragging: false, pos: 0, previewIdx: 0 });
   const dockRef = useRef(null);
+  const stageRef = useRef(null);
+  const bottomDockTimerRef = useRef(null);
+  const sessionBarTimerRef = useRef(null);
+  const swipeRef = useRef({ active: false, startX: 0, startY: 0, startTs: 0, triggered: false });
+  const wheelRef = useRef({ accY: 0, startTs: 0, lastTs: 0 });
+  const composerFocusedRef = useRef(false);
+  composerFocusedRef.current = composerFocused;
   const dragMetaRef = useRef({ active: false, startX: 0, dragging: false, pos: 0, previewIdx: 0 });
+
+  function clearBottomDockTimer() {
+    if (bottomDockTimerRef.current) {
+      clearTimeout(bottomDockTimerRef.current);
+      bottomDockTimerRef.current = null;
+    }
+  }
+
+  function clearSessionBarTimer() {
+    if (sessionBarTimerRef.current) {
+      clearTimeout(sessionBarTimerRef.current);
+      sessionBarTimerRef.current = null;
+    }
+  }
+
+  function scheduleBottomDockHide() {
+    clearBottomDockTimer();
+    bottomDockTimerRef.current = setTimeout(() => {
+      bottomDockTimerRef.current = null;
+      if (dragMetaRef.current.active) return;
+      setBottomDockVisible(false);
+    }, DOCK_IDLE_HIDE_MS);
+  }
+
+  function revealBottomDock() {
+    if (composerFocusedRef.current) return;
+    setBottomDockVisible(true);
+    scheduleBottomDockHide();
+  }
+
+  function scheduleSessionBarHide() {
+    clearSessionBarTimer();
+    if (state?.activeTab !== "chat" || drawerOpen || chatHeaderBusy) return;
+    sessionBarTimerRef.current = setTimeout(() => {
+      sessionBarTimerRef.current = null;
+      setSessionBarVisible(false);
+    }, DOCK_IDLE_HIDE_MS);
+  }
+
+  function onSessionBarInteract() {
+    if (!sessionBarVisible) setSessionBarVisible(true);
+    scheduleSessionBarHide();
+  }
 
   useEffect(() => {
     const unsub = subscribeStore(setState);
@@ -89,6 +145,12 @@ function App() {
         setTtsState({ state: "idle", messageId: "", message: "" });
       }
     };
+    const onScrollReset = () => {
+      if (window.scrollY || window.scrollX) window.scrollTo(0, 0);
+    };
+    window.addEventListener("scroll", onScrollReset, { passive: true });
+    window.visualViewport?.addEventListener("resize", onScrollReset);
+    window.visualViewport?.addEventListener("scroll", onScrollReset);
     window.addEventListener("jarvis:file", onFile);
     window.addEventListener("jarvis:composer-focus", onFocus);
     window.addEventListener("jarvis:resume", onResume);
@@ -99,6 +161,9 @@ function App() {
     bootstrapApp();
     return () => {
       unsub();
+      window.removeEventListener("scroll", onScrollReset);
+      window.visualViewport?.removeEventListener("resize", onScrollReset);
+      window.visualViewport?.removeEventListener("scroll", onScrollReset);
       window.removeEventListener("jarvis:file", onFile);
       window.removeEventListener("jarvis:composer-focus", onFocus);
       window.removeEventListener("jarvis:resume", onResume);
@@ -115,14 +180,170 @@ function App() {
     return () => clearTimeout(timer);
   }, [state?.activeTab]);
 
+  useEffect(() => {
+    if (composerFocused) {
+      clearBottomDockTimer();
+      setBottomDockVisible(false);
+    }
+  }, [composerFocused]);
+
+  useEffect(() => {
+    if (!state?.ready || !state?.authenticated) return undefined;
+    setBottomDockVisible(true);
+    scheduleBottomDockHide();
+    if (state.activeTab === "chat") {
+      setSessionBarVisible(true);
+    }
+    return () => {
+      clearBottomDockTimer();
+    };
+  }, [state?.ready, state?.authenticated, state?.activeTab]);
+
+  useEffect(() => {
+    if (!state?.ready || !state?.authenticated || state.activeTab !== "chat") {
+      clearSessionBarTimer();
+      return undefined;
+    }
+    if (drawerOpen || chatHeaderBusy) {
+      clearSessionBarTimer();
+      setSessionBarVisible(true);
+      return undefined;
+    }
+    if (sessionBarVisible) {
+      scheduleSessionBarHide();
+    } else {
+      clearSessionBarTimer();
+    }
+    return () => {
+      clearSessionBarTimer();
+    };
+  }, [state?.ready, state?.authenticated, state?.activeTab, drawerOpen, chatHeaderBusy, sessionBarVisible]);
+
+  useEffect(() => {
+    if (!state?.ready || !state?.authenticated) return undefined;
+    const stageEl = stageRef.current;
+    if (!stageEl) return undefined;
+
+    function shouldIgnoreTarget(target) {
+      return Boolean(target?.closest?.(".bottom-nav, input, textarea, select, [contenteditable='true']"));
+    }
+
+    function beginGesture(x, y, target) {
+      if (shouldIgnoreTarget(target)) {
+        swipeRef.current.active = false;
+        return;
+      }
+      swipeRef.current = { active: true, startX: x, startY: y, startTs: Date.now(), triggered: false };
+    }
+
+    function checkGesture(x, y) {
+      const g = swipeRef.current;
+      if (!g.active || g.triggered) return;
+      const dx = x - g.startX;
+      const dy = y - g.startY;
+      const durationMs = Date.now() - g.startTs;
+      if (shouldRevealDockOnSwipe({ dx, dy, durationMs })) {
+        g.triggered = true;
+        revealBottomDock();
+      }
+    }
+
+    function endGesture(x, y) {
+      const g = swipeRef.current;
+      if (!g.active) return;
+      if (!g.triggered && Number.isFinite(x) && Number.isFinite(y)) {
+        checkGesture(x, y);
+      }
+      g.active = false;
+      g.triggered = false;
+    }
+
+    const onTouchStart = (e) => {
+      const t = e.touches?.[0];
+      if (!t) return;
+      beginGesture(t.clientX, t.clientY, e.target);
+    };
+    const onTouchMove = (e) => {
+      const t = e.touches?.[0];
+      if (!t) return;
+      checkGesture(t.clientX, t.clientY);
+    };
+    const onTouchEnd = (e) => {
+      const t = e.changedTouches?.[0];
+      endGesture(t?.clientX, t?.clientY);
+    };
+    const onPointerDown = (e) => {
+      if (e.pointerType === "touch") return;
+      if (e.button && e.button !== 0) return;
+      beginGesture(e.clientX, e.clientY, e.target);
+    };
+    const onPointerMove = (e) => {
+      if (e.pointerType === "touch") return;
+      checkGesture(e.clientX, e.clientY);
+    };
+    const onPointerUp = (e) => {
+      if (e.pointerType === "touch") return;
+      endGesture(e.clientX, e.clientY);
+    };
+    const onWheel = (e) => {
+      if (shouldIgnoreTarget(e.target)) return;
+      const now = Date.now();
+      const w = wheelRef.current;
+      if (now - w.lastTs > 220) {
+        w.accY = 0;
+        w.startTs = now;
+      }
+      w.lastTs = now;
+      w.accY += e.deltaY || 0;
+      if (shouldRevealDockOnSwipe({ dx: 0, dy: w.accY, durationMs: Math.max(16, now - w.startTs) })) {
+        w.accY = 0;
+        revealBottomDock();
+      }
+    };
+
+    stageEl.addEventListener("touchstart", onTouchStart, { passive: true });
+    stageEl.addEventListener("touchmove", onTouchMove, { passive: true });
+    stageEl.addEventListener("touchend", onTouchEnd, { passive: true });
+    stageEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    stageEl.addEventListener("pointerdown", onPointerDown, { passive: true });
+    stageEl.addEventListener("pointermove", onPointerMove, { passive: true });
+    stageEl.addEventListener("pointerup", onPointerUp, { passive: true });
+    stageEl.addEventListener("pointercancel", onPointerUp, { passive: true });
+    stageEl.addEventListener("wheel", onWheel, { passive: true });
+    return () => {
+      stageEl.removeEventListener("touchstart", onTouchStart);
+      stageEl.removeEventListener("touchmove", onTouchMove);
+      stageEl.removeEventListener("touchend", onTouchEnd);
+      stageEl.removeEventListener("touchcancel", onTouchEnd);
+      stageEl.removeEventListener("pointerdown", onPointerDown);
+      stageEl.removeEventListener("pointermove", onPointerMove);
+      stageEl.removeEventListener("pointerup", onPointerUp);
+      stageEl.removeEventListener("pointercancel", onPointerUp);
+      stageEl.removeEventListener("wheel", onWheel);
+    };
+  }, [state?.ready, state?.authenticated]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const onSchemeChange = () => {
+      const themeMode = state?.settings?.themeMode || "follow";
+      if (themeMode === "follow") {
+        applyAccentColor(state?.settings?.accentColor || DEFAULT_ACCENT_COLOR, "follow");
+      }
+    };
+    mq.addEventListener?.("change", onSchemeChange);
+    return () => mq.removeEventListener?.("change", onSchemeChange);
+  }, [state?.settings?.themeMode, state?.settings?.accentColor]);
+
   if (!state || !state.ready) {
     return html`
       <div class="app-shell is-awake">
-        <div class="xiaoai-edge-glow"></div>
-        <div class="xiaoai-bottom-aura"></div>
+        <div class="ambient-edge-glow"></div>
+        <div class="ambient-bottom-aura"></div>
         <div class="auth-center">
-          <div class="xiaoai-hero">
-            <div class="xiaoai-orb-ring">
+          <div class="welcome-hero">
+            <div class="hero-orb-ring">
               <img src="/assets/avatar.webp" alt="Jarvis" />
             </div>
             <div class="muted">正在连接 Jarvis 核心守护进程...</div>
@@ -135,8 +356,8 @@ function App() {
   if (!state.authenticated) {
     return html`
       <div class="app-shell is-awake">
-        <div class="xiaoai-edge-glow"></div>
-        <div class="xiaoai-bottom-aura"></div>
+        <div class="ambient-edge-glow"></div>
+        <div class="ambient-bottom-aura"></div>
         <${AuthGate} />
       </div>
     `;
@@ -144,12 +365,32 @@ function App() {
 
   const isThinking = Object.keys(state.runningSessions || {}).length > 0;
   const activeIdx = Math.max(0, TABS.findIndex((t) => t.id === state.activeTab));
+  const activeSession = state.sessions.find((s) => s.id === state.activeSessionId) || null;
+  const visibleSessions = state.sessions.filter((s) => !s.archivedAt);
   const shellClasses = [
     "app-shell",
     awake ? "is-awake" : "",
     composerFocused ? "is-focused" : "",
-    isThinking ? "is-thinking" : ""
+    isThinking ? "is-thinking" : "",
+    drawerOpen ? "drawer-open" : "",
+    !bottomDockVisible ? "dock-hidden" : ""
   ].filter(Boolean).join(" ");
+
+  async function onCreateSession() {
+    const title = prompt("新对话名称", "新对话");
+    if (title === null) return;
+    await createNewSession({
+      title: title.trim() || "新对话",
+      workspace: activeSession?.workspace || "默认工作区"
+    });
+    setActiveTab("chat");
+    setDrawerOpen(false);
+  }
+
+  function switchTab(tabId) {
+    setDrawerOpen(false);
+    setActiveTab(tabId);
+  }
 
   function calcDockPos(clientX) {
     const el = dockRef.current;
@@ -164,6 +405,8 @@ function App() {
 
   function onDockPointerDown(e) {
     if (e.button && e.button !== 0) return;
+    clearBottomDockTimer();
+    setBottomDockVisible(true);
     try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch {}
     const { pos, idx } = calcDockPos(e.clientX);
     dragMetaRef.current = { active: true, startX: e.clientX, dragging: false, pos, previewIdx: idx };
@@ -201,100 +444,151 @@ function App() {
     const targetTab = TABS[targetIdx];
     if (targetTab && targetTab.id !== state.activeTab) {
       try { window.JarvisNative?.haptic?.("click"); } catch {}
-      setActiveTab(targetTab.id);
+      switchTab(targetTab.id);
+    } else {
+      scheduleBottomDockHide();
     }
+  }
+
+  function onTopbarClick() {
+    if (state?.activeTab !== "chat") return;
+    try { window.JarvisNative?.haptic?.("tick"); } catch {}
+    setSessionBarVisible((v) => !v);
   }
 
   return html`
     <div class=${shellClasses}>
-      <div class="xiaoai-edge-glow"></div>
-      <div class="xiaoai-bottom-aura"></div>
+      <div class="ambient-edge-glow"></div>
+      <div class="ambient-bottom-aura"></div>
 
-      <header class="topbar">
-        <div class="brand">
-          <div class="avatar-halo">
-            <img class="brand-avatar" src="/assets/avatar.webp" alt="Jarvis" />
-          </div>
-          <span>${state.personaCore?.name || "Jarvis"}</span>
+      <aside class="session-panel ${drawerOpen ? "open" : ""}">
+        <div class="row session-panel-head">
+          <strong style="font-size:15px;">最近对话</strong>
+          <span class="spacer"></span>
+          <button class="btn sm primary" onClick=${onCreateSession}>+ 新建</button>
+          <button class="btn sm session-close-btn" onClick=${() => setDrawerOpen(false)}>✕</button>
         </div>
-        <div class="row">
-          ${isThinking ? html`
-            <div class="status-pill" title="正在流式思考">
-              <span class="xiaoai-wave"><span></span><span></span><span></span></span>
-              <span style="color:var(--accent);">思考中</span>
-            </div>
-          ` : !state.sseConnected ? html`
-            <div class="status-pill" title="实时连接状态">
-              <span class="status-dot warn"></span>
-              <span>重连中</span>
-            </div>
-          ` : state.systemStatus && !state.systemStatus.bridgeReachable ? html`
-            <div class="status-pill" title="服务连接状态">
-              <span class="status-dot"></span>
-              <span>服务离线</span>
-            </div>
-          ` : html`
-            <div class="status-pill" title="服务在线">
-              <span class="status-dot ok"></span>
-              <span>在线</span>
-            </div>
-          `}
-        </div>
-      </header>
 
-      <div class="body-layout">
-        <nav class="rail-nav">
-          ${TABS.map((t) => html`
-            <button
-              key=${t.id}
-              class="nav-btn ${state.activeTab === t.id ? "active" : ""}"
-              onClick=${() => setActiveTab(t.id)}
+        <div class="session-list">
+          ${visibleSessions.map((s) => html`
+            <div
+              key=${s.id}
+              class="session-item ${s.id === state.activeSessionId ? "active" : ""}"
+              onClick=${() => {
+                selectSession(s.id);
+                setActiveTab("chat");
+                setDrawerOpen(false);
+              }}
             >
-              <span class="nav-icon"><${TabIcon} id=${t.id} /></span>
-              <span>${t.label}</span>
-            </button>
+              <div class="row" style="justify-content:space-between;flex-wrap:nowrap;">
+                <span style="font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.title}</span>
+                <span class="muted" style="font-size:11px;flex-shrink:0;">${s.messageCount || 0} 条</span>
+              </div>
+            </div>
           `)}
-        </nav>
+        </div>
+      </aside>
 
-        <main class="main-pane">
-          <div key=${state.activeTab} class="tab-stage">
-            ${state.activeTab === "persona"
-              ? html`<${PersonaView} state=${state} />`
-              : state.activeTab === "system"
-                ? html`<${SystemView} state=${state} />`
-                : html`<${ChatView} state=${state} />`}
+      <div ref=${stageRef} class="shell-stage">
+        <div class="drawer-scrim ${drawerOpen ? "open" : ""}" onClick=${() => setDrawerOpen(false)}></div>
+
+        <header
+          class="topbar ${state.activeTab === "chat" && !sessionBarVisible ? "session-collapsed" : ""}"
+          onClick=${onTopbarClick}
+          title=${state.activeTab === "chat" ? "点击展开或收起会话栏" : ""}
+        >
+          <div class="brand">
+            <div class="avatar-halo">
+              <img class="brand-avatar" src="/assets/avatar.webp" alt="Jarvis" />
+            </div>
+            <span>${state.personaCore?.name || "Jarvis"}</span>
           </div>
-        </main>
-      </div>
+          <div class="row">
+            ${isThinking ? html`
+              <div class="status-pill" title="正在流式思考">
+                <span class="thinking-wave"><span></span><span></span><span></span></span>
+                <span style="color:var(--accent);">思考中</span>
+              </div>
+            ` : !state.sseConnected ? html`
+              <div class="status-pill" title="实时连接状态">
+                <span class="status-dot warn"></span>
+                <span>重连中</span>
+              </div>
+            ` : state.systemStatus && !state.systemStatus.bridgeReachable ? html`
+              <div class="status-pill" title="服务连接状态">
+                <span class="status-dot"></span>
+                <span>服务离线</span>
+              </div>
+            ` : html`
+              <div class="status-pill" title="服务在线">
+                <span class="status-dot ok"></span>
+                <span>在线</span>
+              </div>
+            `}
+          </div>
+        </header>
 
-      <nav
-        ref=${dockRef}
-        class="bottom-nav ${dragUi.dragging ? "dragging" : ""}"
-        onPointerDown=${onDockPointerDown}
-        onPointerMove=${onDockPointerMove}
-        onPointerUp=${onDockPointerEnd}
-        onPointerCancel=${onDockPointerEnd}
-      >
-        <div
-          class="dock-pill"
-          style="--tab-count:${TABS.length};--active-idx:${activeIdx};--drag-pos:${dragUi.dragging ? dragUi.pos : activeIdx};"
-        ></div>
-        ${TABS.map((t, i) => {
-          const isActive = dragUi.dragging ? dragUi.previewIdx === i : state.activeTab === t.id;
-          const btnClass = dragUi.dragging && isActive ? "nav-btn preview" : `nav-btn ${isActive ? "active" : ""}`;
-          return html`
-            <button
-              key=${t.id}
-              type="button"
-              class=${btnClass}
-              onClick=${() => { if (!dragMetaRef.current.dragging) setActiveTab(t.id); }}
-            >
-              <span class="nav-icon"><${TabIcon} id=${t.id} /></span>
-              <span>${t.label}</span>
-            </button>
-          `;
-        })}
-      </nav>
+        <div class="body-layout">
+          <nav class="rail-nav">
+            ${TABS.map((t) => html`
+              <button
+                key=${t.id}
+                class="nav-btn ${state.activeTab === t.id ? "active" : ""}"
+                onClick=${() => switchTab(t.id)}
+              >
+                <span class="nav-icon"><${TabIcon} id=${t.id} /></span>
+                <span>${t.label}</span>
+              </button>
+            `)}
+          </nav>
+
+          <main class="main-pane">
+            <div key=${state.activeTab} class="tab-stage">
+              ${state.activeTab === "persona"
+                ? html`<${PersonaView} state=${state} />`
+                : state.activeTab === "system"
+                  ? html`<${SystemView} state=${state} />`
+                  : html`<${ChatView}
+                      state=${state}
+                      drawerOpen=${drawerOpen}
+                      onToggleDrawer=${() => setDrawerOpen((v) => !v)}
+                      sessionBarVisible=${sessionBarVisible}
+                      onSessionBarInteract=${onSessionBarInteract}
+                      onSessionBarBusyChange=${setChatHeaderBusy}
+                    />`}
+            </div>
+          </main>
+        </div>
+
+        <nav
+          ref=${dockRef}
+          class="bottom-nav ${dragUi.dragging ? "dragging" : ""} ${!bottomDockVisible ? "collapsed" : ""}"
+          onPointerDown=${onDockPointerDown}
+          onPointerMove=${onDockPointerMove}
+          onPointerUp=${onDockPointerEnd}
+          onPointerCancel=${onDockPointerEnd}
+        >
+          <div
+            class="dock-pill"
+            style="--tab-count:${TABS.length};--active-idx:${activeIdx};--drag-pos:${dragUi.dragging ? dragUi.pos : activeIdx};"
+          ></div>
+          ${TABS.map((t, i) => {
+            const isActive = dragUi.dragging ? dragUi.previewIdx === i : state.activeTab === t.id;
+            const btnClass = dragUi.dragging && isActive ? "nav-btn preview" : `nav-btn ${isActive ? "active" : ""}`;
+            return html`
+              <button
+                key=${t.id}
+                type="button"
+                class=${btnClass}
+                onClick=${() => { if (!dragMetaRef.current.dragging) switchTab(t.id); }}
+              >
+                <span class="nav-icon"><${TabIcon} id=${t.id} /></span>
+                <span>${t.label}</span>
+              </button>
+            `;
+          })}
+        </nav>
+      </div>
 
       ${state.toast ? html`<div class="toast">${state.toast}</div>` : null}
     </div>

@@ -11,6 +11,7 @@ import {
   speakMessage,
   stopSpeakingNow
 } from "../store.mjs";
+import { ACCENT_PRESETS, DEFAULT_ACCENT_COLOR, applyAccentColor, normalizeAccentHex } from "../theme.mjs";
 
 export function SystemView({ state }) {
   const sys = state.systemStatus;
@@ -18,14 +19,17 @@ export function SystemView({ state }) {
   const nativeBridge = typeof window !== "undefined" ? window.JarvisNative : null;
 
   const [perms, setPerms] = useState(null);
+  const [privStatus, setPrivStatus] = useState(null);
   const [form, setForm] = useState({});
   const [schTitle, setSchTitle] = useState("");
   const [schDelayMin, setSchDelayMin] = useState(10);
+  const [discoveredModels, setDiscoveredModels] = useState([]);
+  const [discoveringModels, setDiscoveringModels] = useState(false);
+  const [modelFilter, setModelFilter] = useState("");
 
   useEffect(() => {
     setForm({
       engine: settings.engine || "openclaw",
-      smartSplitEnabled: settings.smartSplitEnabled !== false,
       modelBaseUrl: settings.modelBaseUrl || "",
       modelApiKey: "",
       modelName: settings.modelName || "",
@@ -33,6 +37,7 @@ export function SystemView({ state }) {
       floatingEnabled: Boolean(settings.floatingEnabled),
       remoteAccessEnabled: Boolean(settings.remoteAccessEnabled),
       themeMode: settings.themeMode || "follow",
+      accentColor: normalizeAccentHex(settings.accentColor, DEFAULT_ACCENT_COLOR),
       voiceAutoSpeak: Boolean(settings.voiceAutoSpeak),
       voiceAutoSend: Boolean(settings.voiceAutoSend),
       sttProvider: settings.sttProvider || "auto",
@@ -63,6 +68,11 @@ export function SystemView({ state }) {
         setPerms(JSON.parse(nativeBridge.getPermissionsStatus()));
       } catch {}
     }
+    if (nativeBridge && typeof nativeBridge.getPrivilegeStatus === "function") {
+      try {
+        setPrivStatus(JSON.parse(nativeBridge.getPrivilegeStatus()));
+      } catch {}
+    }
   }, [state.activeTab]);
 
   useEffect(() => {
@@ -73,14 +83,31 @@ export function SystemView({ state }) {
         if (detail.message) showToast(detail.message);
       }
     }
+    function onPrivUpdate(e) {
+      const detail = e?.detail;
+      if (detail && typeof detail === "object") {
+        setPrivStatus(detail);
+        showToast(detail.shizukuGranted ? "Shizuku 已授权就绪" : "Shizuku 权限状态已更新");
+      }
+    }
     window.addEventListener("jarvis:permissions", onPermUpdate);
-    return () => window.removeEventListener("jarvis:permissions", onPermUpdate);
+    window.addEventListener("jarvis:privilege-changed", onPrivUpdate);
+    return () => {
+      window.removeEventListener("jarvis:permissions", onPermUpdate);
+      window.removeEventListener("jarvis:privilege-changed", onPrivUpdate);
+    };
   }, []);
 
   async function saveQuickSetting(patch, toastMsg) {
     setForm((prev) => ({ ...prev, ...patch }));
     if (patch.themeMode !== undefined && typeof document !== "undefined") {
       document.documentElement.setAttribute("data-theme", patch.themeMode);
+    }
+    if (patch.accentColor !== undefined || patch.themeMode !== undefined) {
+      applyAccentColor(
+        patch.accentColor ?? form.accentColor ?? DEFAULT_ACCENT_COLOR,
+        patch.themeMode ?? form.themeMode ?? "follow"
+      );
     }
     await apiFetch("/api/settings", { method: "PUT", body: patch });
     if (patch.floatingEnabled !== undefined && nativeBridge && typeof nativeBridge.setFloatingEnabled === "function") {
@@ -99,11 +126,54 @@ export function SystemView({ state }) {
     if (toastMsg) showToast(toastMsg);
   }
 
+  async function onDiscoverModels() {
+    if (discoveringModels) return;
+    setDiscoveringModels(true);
+    try {
+      const payload = {
+        baseUrl: (form.modelBaseUrl || "").trim()
+      };
+      if (form.modelApiKey) payload.apiKey = form.modelApiKey;
+      const res = await apiFetch("/api/models/discover", { method: "POST", body: payload });
+      const list = Array.isArray(res?.models) ? res.models : [];
+      setDiscoveredModels(list);
+      setModelFilter("");
+      if (list.length === 0) {
+        showToast("接口连接成功，但未返回任何模型");
+      } else {
+        const cur = (form.modelName || "").trim();
+        if (!cur || !list.some((m) => m.id === cur)) {
+          setForm((prev) => ({ ...prev, modelName: list[0].id }));
+        }
+        showToast(`已获取 ${list.length} 个可用模型`);
+      }
+    } catch (err) {
+      showToast(err?.message || "获取可用模型失败");
+    } finally {
+      setDiscoveringModels(false);
+    }
+  }
+
+  function onAddFallbackModel() {
+    const pick = String(form.modelName || "").trim();
+    if (!pick) return;
+    const existing = String(form.modelChain || "")
+      .split(/[,\n;]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (existing.includes(pick)) {
+      showToast("该模型已在备用链中");
+      return;
+    }
+    setForm((prev) => ({ ...prev, modelChain: [...existing, pick].join(", ") }));
+    showToast(`已将 ${pick} 加入备用链`);
+  }
+
   async function onSaveModel(e) {
     e?.preventDefault();
     const payload = {
       engine: form.engine,
-      smartSplitEnabled: form.smartSplitEnabled !== false,
+      smartSplitEnabled: false,
       modelBaseUrl: form.modelBaseUrl,
       modelName: form.modelName,
       modelChain: form.modelChain
@@ -243,6 +313,50 @@ export function SystemView({ state }) {
             </div>
           </div>
 
+          <div class="field-group">
+            <div class="row" style="justify-content:space-between;">
+              <span class="field-label">主题强调色</span>
+              <span class="muted" style="font-size:11px;">${String(form.accentColor || DEFAULT_ACCENT_COLOR).toUpperCase()}</span>
+            </div>
+            <div class="accent-swatch-row">
+              ${ACCENT_PRESETS.map((preset) => {
+                const isActive = normalizeAccentHex(form.accentColor) === preset.hex;
+                return html`
+                  <button
+                    key=${preset.id}
+                    type="button"
+                    class="accent-swatch ${isActive ? "active" : ""}"
+                    style="background:${preset.hex};"
+                    title=${preset.label}
+                    aria-label=${preset.label}
+                    onClick=${() => saveQuickSetting({ accentColor: preset.hex }, `已切换为${preset.label}`)}
+                  ></button>
+                `;
+              })}
+              <label class="btn sm accent-custom-btn" title="自定义强调色">
+                <span class="accent-custom-dot" style="background:${form.accentColor || DEFAULT_ACCENT_COLOR};"></span>
+                <input
+                  type="color"
+                  value=${form.accentColor || DEFAULT_ACCENT_COLOR}
+                  onInput=${(e) => {
+                    const hex = normalizeAccentHex(e.target.value, DEFAULT_ACCENT_COLOR);
+                    setForm((prev) => ({ ...prev, accentColor: hex }));
+                    applyAccentColor(hex, form.themeMode || "follow");
+                  }}
+                  onChange=${(e) => saveQuickSetting({ accentColor: normalizeAccentHex(e.target.value, DEFAULT_ACCENT_COLOR) }, "已更新自定义主题色")}
+                />
+                <span>自定义</span>
+              </label>
+              ${normalizeAccentHex(form.accentColor) !== DEFAULT_ACCENT_COLOR ? html`
+                <button
+                  type="button"
+                  class="btn sm"
+                  onClick=${() => saveQuickSetting({ accentColor: DEFAULT_ACCENT_COLOR }, "已恢复默认蓝色主题")}
+                >恢复默认蓝</button>
+              ` : null}
+            </div>
+          </div>
+
           <label class="toggle-row">
             <span>悬浮助手球</span>
             <span class="switch-pill">
@@ -376,8 +490,51 @@ export function SystemView({ state }) {
             <input class="input" type="password" placeholder="已存: ${settings.maskedModelApiKey || "未设置"}，留空不修改" value=${form.modelApiKey} onInput=${(e) => setForm({ ...form, modelApiKey: e.target.value })} />
           </div>
           <div class="field-group">
-            <label class="field-label">模型名称</label>
+            <div class="row" style="justify-content:space-between;align-items:center;">
+              <label class="field-label" style="margin:0;">模型名称</label>
+              <button
+                type="button"
+                class="btn sm"
+                disabled=${discoveringModels}
+                onClick=${onDiscoverModels}
+              >${discoveringModels ? "获取中…" : "获取可用模型"}</button>
+            </div>
             <input class="input" placeholder="例如：gpt-4o / deepseek-chat" value=${form.modelName} onInput=${(e) => setForm({ ...form, modelName: e.target.value })} />
+            ${discoveredModels.length > 0 ? (() => {
+              const kw = modelFilter.trim().toLowerCase();
+              const filtered = kw
+                ? discoveredModels.filter((m) => String(m.id || "").toLowerCase().includes(kw))
+                : discoveredModels;
+              return html`
+                <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                  ${discoveredModels.length > 12 ? html`
+                    <input
+                      class="input"
+                      placeholder="筛选模型（共 ${discoveredModels.length} 个）"
+                      value=${modelFilter}
+                      onInput=${(e) => setModelFilter(e.target.value)}
+                    />
+                  ` : null}
+                  <div class="row" style="gap:6px;flex-wrap:nowrap;">
+                    <select
+                      class="select"
+                      style="flex:1;min-width:0;"
+                      value=${filtered.some((m) => m.id === form.modelName) ? form.modelName : ""}
+                      onChange=${(e) => {
+                        const val = e.target.value;
+                        if (val) setForm((prev) => ({ ...prev, modelName: val }));
+                      }}
+                    >
+                      <option value="">选择模型（${filtered.length} 个可选）</option>
+                      ${filtered.map((m) => html`
+                        <option key=${m.id} value=${m.id}>${m.ownedBy ? `${m.id} (${m.ownedBy})` : m.id}</option>
+                      `)}
+                    </select>
+                    <button type="button" class="btn sm" style="white-space:nowrap;" onClick=${onAddFallbackModel}>加入备用链</button>
+                  </div>
+                </div>
+              `;
+            })() : null}
           </div>
 
           <details class="inline-fold">
@@ -386,23 +543,10 @@ export function SystemView({ state }) {
               <div class="field-group">
                 <label class="field-label">推理引擎</label>
                 <select class="select" value=${form.engine} onChange=${(e) => setForm({ ...form, engine: e.target.value })}>
-                  <option value="openclaw">OpenClaw 智能体（支持对话/操作自动拆分）</option>
+                  <option value="openclaw">OpenClaw 智能体（全链路统一稳定模式）</option>
                   <option value="native_loop">轻量直连模式</option>
                 </select>
               </div>
-              ${form.engine === "openclaw" ? html`
-                <label class="toggle-row">
-                  <span>对话与操作自动拆分（闲聊秒回，操作交 OpenClaw）</span>
-                  <span class="switch-pill">
-                    <input
-                      type="checkbox"
-                      checked=${Boolean(form.smartSplitEnabled)}
-                      onChange=${(e) => saveQuickSetting({ smartSplitEnabled: e.target.checked }, e.target.checked ? "已开启对话/操作自动拆分" : "已关闭自动拆分（全部走 OpenClaw）")}
-                    />
-                    <span class="switch-thumb"></span>
-                  </span>
-                </label>
-              ` : null}
               <div class="field-group">
                 <label class="field-label">备用模型链（逗号分隔）</label>
                 <input class="input" placeholder="可选，主模型不可用时自动切换" value=${form.modelChain} onInput=${(e) => setForm({ ...form, modelChain: e.target.value })} />
@@ -607,6 +751,11 @@ export function SystemView({ state }) {
           <div class="fold-body">
             <div class="row">
               <span class="chip ${sys?.bridgeReachable ? "green" : "rose"}">${sys?.bridgeReachable ? "服务在线" : "服务离线"}</span>
+              ${privStatus ? html`
+                <span class="chip ${privStatus.backend === "none" ? "amber" : "green"}">
+                  特权：${privStatus.backendLabel || "无特权"}
+                </span>
+              ` : null}
               ${world.batteryPercent >= 0 ? html`
                 <span class="chip">电量 ${world.batteryPercent}%${world.charging ? "（充电中）" : ""}${Number.isFinite(Number(world.batteryTemperatureC)) ? ` · ${Number(world.batteryTemperatureC).toFixed(1)}°C` : ""}</span>
               ` : null}
@@ -625,7 +774,46 @@ export function SystemView({ state }) {
             </div>
 
             <div class="row">
-              <button type="button" class="btn sm" onClick=${() => refreshSystemAndSettings()}>刷新</button>
+              <button type="button" class="btn sm" onClick=${() => {
+                refreshSystemAndSettings();
+                if (nativeBridge && typeof nativeBridge.getPrivilegeStatus === "function") {
+                  try { setPrivStatus(JSON.parse(nativeBridge.getPrivilegeStatus())); } catch {}
+                }
+              }}>刷新</button>
+              ${privStatus?.shizukuAlive && !privStatus?.shizukuGranted && nativeBridge && typeof nativeBridge.requestShizukuPermission === "function" ? html`
+                <button type="button" class="btn sm primary" onClick=${() => {
+                  const ok = nativeBridge.requestShizukuPermission();
+                  showToast(ok ? "已发起 Shizuku 授权请求" : "请先在 Shizuku 中启动服务");
+                }}>授权 Shizuku</button>
+              ` : null}
+              ${privStatus?.shizukuInstalled && !privStatus?.shizukuAlive && nativeBridge && typeof nativeBridge.openShizukuApp === "function" ? html`
+                <button type="button" class="btn sm primary" onClick=${() => {
+                  const ok = nativeBridge.openShizukuApp();
+                  if (!ok) showToast("无法打开 Shizuku 应用");
+                }}>打开 Shizuku</button>
+              ` : null}
+              ${privStatus?.backend && privStatus.backend !== "none" && nativeBridge && typeof nativeBridge.grantAllPrivilegedPermissions === "function" ? html`
+                <button type="button" class="btn sm" onClick=${() => {
+                  try {
+                    const res = JSON.parse(nativeBridge.grantAllPrivilegedPermissions());
+                    showToast(res.message || (res.ok ? "权限自授完成" : "权限自授失败"));
+                    if (typeof nativeBridge.getPermissionsStatus === "function") {
+                      setPerms(JSON.parse(nativeBridge.getPermissionsStatus()));
+                    }
+                    if (typeof nativeBridge.getPrivilegeStatus === "function") {
+                      setPrivStatus(JSON.parse(nativeBridge.getPrivilegeStatus()));
+                    }
+                  } catch {
+                    showToast("执行失败");
+                  }
+                }}>一键自授权限</button>
+              ` : null}
+              ${perms && !perms.accessibility && nativeBridge && typeof nativeBridge.openPermissionPage === "function" ? html`
+                <button type="button" class="btn sm" onClick=${() => nativeBridge.openPermissionPage("accessibility")}>开启无障碍</button>
+              ` : null}
+              ${perms && !perms.overlay && nativeBridge && typeof nativeBridge.openPermissionPage === "function" ? html`
+                <button type="button" class="btn sm" onClick=${() => nativeBridge.openPermissionPage("overlay")}>开启悬浮窗</button>
+              ` : null}
               ${nativeBridge && typeof nativeBridge.pickSafDirectory === "function" ? html`
                 <button type="button" class="btn sm" onClick=${() => nativeBridge.pickSafDirectory()}>绑定只读目录(SAF)</button>
               ` : null}
@@ -633,6 +821,15 @@ export function SystemView({ state }) {
                 <button type="button" class="btn sm danger" onClick=${() => { nativeBridge.restartDaemon(); showToast("已发送重启指令"); }}>重启服务</button>
               ` : null}
             </div>
+            ${privStatus?.backend === "none" ? html`
+              <div class="muted" style="font-size:12px;">
+                ${privStatus.shizukuAlive
+                  ? "检测到 Shizuku 已运行，点击「授权 Shizuku」即可自动开启无障碍、虚拟屏与后台保活权。"
+                  : (privStatus.shizukuInstalled
+                    ? "已安装 Shizuku 但服务未启动，点击「打开 Shizuku」通过无线调试激活后即可免 Root 使用。"
+                    : "无 Root 手机安装并激活 Shizuku 后，即可免 Root 自动授予无障碍、悬浮窗与虚拟屏能力。")}
+              </div>
+            ` : null}
 
             <details class="inline-fold">
               <summary>最近运行日志（${(sys?.recentLogs || []).length} 行）</summary>

@@ -39,10 +39,56 @@ class GatewayConfig(private val context: Context) {
     fun synchronize(): Boolean {
         val prefs = context.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE)
         if (prefs.getString("modelBaseUrl", "").isNullOrBlank()) importAiClassroom(prefs)
-        val base = prefs.getString("modelBaseUrl", "").orEmpty().trim().trimEnd('/')
-        val key = prefs.getString("modelApiKey", "").orEmpty().trim()
-        val model = prefs.getString("modelName", "").orEmpty().trim()
-        val config = if (configFile.isFile) JSONObject(configFile.readText()) else JSONObject()
+
+        val daemonSettings = readJsonObject(File(root, "data/settings.json"))
+        val daemonSecrets = readJsonObject(File(root, "data/auth/secrets.json"))
+
+        fun pickStr(daemonJson: JSONObject?, key: String, fallback: String): String =
+            daemonJson?.optString(key, "")?.trim()?.takeIf { it.isNotEmpty() } ?: fallback.trim()
+
+        val prefBase = prefs.getString("modelBaseUrl", "").orEmpty().trim()
+        val prefKey = prefs.getString("modelApiKey", "").orEmpty().trim()
+        val prefModel = prefs.getString("modelName", "").orEmpty().trim()
+
+        val base = pickStr(daemonSettings, "modelBaseUrl", prefBase).trimEnd('/')
+        val key = pickStr(daemonSecrets, "modelApiKey", prefKey)
+        val model = pickStr(daemonSettings, "modelName", prefModel)
+        val reasoningEnabled = if (daemonSettings != null && daemonSettings.has("deepThinkingEnabled")) {
+            daemonSettings.optBoolean("deepThinkingEnabled", false)
+        } else {
+            prefs.getBoolean("deepThinkingEnabled", false)
+        }
+        val deepThinkingModel = pickStr(daemonSettings, "deepThinkingModel", prefs.getString("deepThinkingModel", "").orEmpty())
+        val visionModel = pickStr(daemonSettings, "visionModel", prefs.getString("visionModel", "").orEmpty())
+        val visionBaseUrl = pickStr(daemonSettings, "visionBaseUrl", prefs.getString("visionBaseUrl", "").orEmpty()).trimEnd('/')
+        val visionApiKey = pickStr(daemonSecrets, "visionApiKey", prefs.getString("visionApiKey", "").orEmpty())
+
+        // Mirror effective Daemon model settings back into SharedPreferences so native components stay in sync.
+        if (daemonSettings != null && (base.isNotEmpty() || model.isNotEmpty() || key.isNotEmpty())) {
+            val editor = prefs.edit()
+            var dirty = false
+            if (base.isNotEmpty() && base != prefBase) { editor.putString("modelBaseUrl", base); dirty = true }
+            if (model.isNotEmpty() && model != prefModel) { editor.putString("modelName", model); dirty = true }
+            if (key.isNotEmpty() && key != prefKey) { editor.putString("modelApiKey", key); dirty = true }
+            if (daemonSettings.has("deepThinkingEnabled") && reasoningEnabled != prefs.getBoolean("deepThinkingEnabled", false)) {
+                editor.putBoolean("deepThinkingEnabled", reasoningEnabled); dirty = true
+            }
+            if (deepThinkingModel != prefs.getString("deepThinkingModel", "").orEmpty()) {
+                editor.putString("deepThinkingModel", deepThinkingModel); dirty = true
+            }
+            if (visionModel != prefs.getString("visionModel", "").orEmpty()) {
+                editor.putString("visionModel", visionModel); dirty = true
+            }
+            if (visionBaseUrl != prefs.getString("visionBaseUrl", "").orEmpty()) {
+                editor.putString("visionBaseUrl", visionBaseUrl); dirty = true
+            }
+            if (visionApiKey.isNotEmpty() && visionApiKey != prefs.getString("visionApiKey", "").orEmpty()) {
+                editor.putString("visionApiKey", visionApiKey); dirty = true
+            }
+            if (dirty) editor.apply()
+        }
+
+        val config = if (configFile.isFile) runCatching { JSONObject(configFile.readText()) }.getOrElse { JSONObject() } else JSONObject()
         val gateway = config.optJSONObject("gateway") ?: JSONObject().also { config.put("gateway", it) }
         gateway.put("mode", "local").put("bind", "loopback").put("port", 18789)
         gateway.put("auth", JSONObject().put("mode", "token").put("token", token()))
@@ -89,12 +135,11 @@ class GatewayConfig(private val context: Context) {
         syncWorkspaceDirectivesAndSkills(workspaceDir)
         val mainTarget = ModelTarget(model, base, key)
         val mainChoice = ModelFallback.main(model, base, key)
-        val reasoningEnabled = prefs.getBoolean("deepThinkingEnabled", false)
-        val reasonChoice = ModelFallback.reason(mainTarget, prefs.getString("deepThinkingModel", "").orEmpty())
+        val reasonChoice = ModelFallback.reason(mainTarget, deepThinkingModel)
         val visionChoice = ModelFallback.vision(mainTarget, ModelTarget(
-            prefs.getString("visionModel", "").orEmpty(),
-            prefs.getString("visionBaseUrl", "").orEmpty(),
-            prefs.getString("visionApiKey", "").orEmpty()
+            visionModel,
+            visionBaseUrl,
+            visionApiKey
         ))
         lastWarning = listOf(mainChoice, reasonChoice, visionChoice)
             .mapNotNull { (it as? ModelChoice.Unavailable)?.error }
@@ -102,14 +147,21 @@ class GatewayConfig(private val context: Context) {
             .joinToString("；")
             .ifBlank { null }
         if (mainChoice is ModelChoice.Ready) {
-            val target = mainChoice.target
+            // OpenClaw's openai-completions auth resolver rejects blank apiKey strings;
+            // supply a harmless non-empty placeholder for keyless LAN OpenAI-compatible proxies.
+            val rawTarget = mainChoice.target
+            val target = if (rawTarget.apiKey.isBlank()) rawTarget.copy(apiKey = "jarvis-local-no-key") else rawTarget
+            val rawVision = (visionChoice as? ModelChoice.Ready)?.target
+            val resolvedVision = rawVision?.let { v ->
+                if (v.apiKey.isBlank()) v.copy(apiKey = "jarvis-local-no-key") else v
+            }
             // 思考模型只覆盖模型名；留空即回到主模型，绝不拼出空 model 名。
             val selected = (reasonChoice as? ModelChoice.Ready)?.target?.model ?: target.model
             val plan = ModelProviders.build(
                 target,
                 selected,
                 reasoningEnabled,
-                (visionChoice as? ModelChoice.Ready)?.target
+                resolvedVision
             )
             // 识图模型回退失败的只留告警不注册；否则同源追加、异源并列一个 provider。
             visionRegistration = if (visionChoice is ModelChoice.Unavailable) {
@@ -129,6 +181,9 @@ class GatewayConfig(private val context: Context) {
         return changed
     }
 
+    private fun readJsonObject(file: File): JSONObject? =
+        if (file.isFile) runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrNull() else null
+
     internal fun syncWorkspaceDirectivesAndSkills(workspaceDir: File) {
         fun readSkillAsset(skillName: String, fallback: String): String = runCatching {
             context.assets.open("openclaw/overrides/skills/$skillName/SKILL.md")
@@ -142,7 +197,8 @@ class GatewayConfig(private val context: Context) {
             extraSkills = mapOf(
                 "credit-claiming-praise" to readSkillAsset("credit-claiming-praise", FALLBACK_CREDIT_CLAIM_SKILL),
                 "qq-hybrid-hosting" to readSkillAsset("qq-hybrid-hosting", FALLBACK_QQ_HYBRID_SKILL),
-                "system-health-care" to readSkillAsset("system-health-care", FALLBACK_SYSTEM_HEALTH_SKILL)
+                "system-health-care" to readSkillAsset("system-health-care", FALLBACK_SYSTEM_HEALTH_SKILL),
+                "video-watch-triple-share" to readSkillAsset("video-watch-triple-share", FALLBACK_VIDEO_WATCH_TRIPLE_SKILL)
             )
         )
     }
@@ -211,13 +267,30 @@ class GatewayConfig(private val context: Context) {
             3. 严禁停止 `com.jarvis.app`、Termux/NapCat、聊天托管应用、输入法与前台应用；汇报时必须如实说明查到了谁、决定理由与前后数据变化。
         """.trimIndent() + "\n"
 
+        internal val FALLBACK_VIDEO_WATCH_TRIPLE_SKILL = """
+            ---
+            name: video-watch-triple-share
+            description: 抗干扰（切应用/横竖屏切换自主纠偏）+ 像素级三连真值校验 + 默认快速抽帧速览（sample_video_frames）+ 跨重启观看与防重复发同一 QQ 台账的 B站视频工作流。
+            user-invocable: true
+            triggers: 哔哩哔哩, B站, 历史记录, 一键三连, 三连, 投币, 收藏, 观看完, 视频总结, 抽帧, 发给QQ
+            ---
+
+            # Bilibili Resilient Triple-Like, Fast Frame-Sampling Watch & QQ Share Protocol
+
+            1. 抗干扰纠偏：每步前检查 `pkg` 与 `ori`，切走 `open_app` 切回，横屏 `back` 回竖屏，严禁盲点旧坐标。
+            2. 进竖屏视频页先调 `check_bili_triple` 拿 `bvid`、像素级三连真值与坐标，再查 `notes/video_watch_log.md`：已三连严禁重戳，已有总结直接复用。
+            3. 读视频默认快速抽帧：未要求详读时调 1 次 `jarvis_phone_action(action="sample_video_frames", mode="quick")`（4 帧 ~10-15s）；详读时用 `mode="detailed"`（7 帧）。
+            4. 防重复刷屏发 QQ：台账若已记录发给过同一 QQ 且用户未要求重发，则不重复发送；否则 `send_message` 发送核实并记录 `- 已发送: <QQ号>`。
+        """.trimIndent() + "\n"
+
         internal fun syncWorkspaceDirectivesAndSkills(
             workspaceDir: File,
             skillContent: String = FALLBACK_ANTI_STALL_SKILL,
             extraSkills: Map<String, String> = mapOf(
                 "credit-claiming-praise" to FALLBACK_CREDIT_CLAIM_SKILL,
                 "qq-hybrid-hosting" to FALLBACK_QQ_HYBRID_SKILL,
-                "system-health-care" to FALLBACK_SYSTEM_HEALTH_SKILL
+                "system-health-care" to FALLBACK_SYSTEM_HEALTH_SKILL,
+                "video-watch-triple-share" to FALLBACK_VIDEO_WATCH_TRIPLE_SKILL
             )
         ) {
             workspaceDir.mkdirs()

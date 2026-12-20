@@ -1222,13 +1222,7 @@ object VirtualDisplayController {
 
     private fun captureViaRootScreencap(displayId: Int): Bitmap? = runCatching {
         val cmd = if (displayId > 0) "screencap -p -d $displayId" else "screencap -p"
-        val process = ProcessBuilder("su", "-c", cmd).start()
-        val bytes = process.inputStream.readBytes()
-        val finished = process.waitFor(5, TimeUnit.SECONDS)
-        if (!finished) {
-            process.destroyForcibly()
-            return null
-        }
+        val bytes = RootSystemController.execBinary(cmd, 5_000L) ?: return null
         if (bytes.size < 128) return null
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     }.getOrNull()
@@ -1425,7 +1419,7 @@ object VirtualDisplayController {
     }
 
     private fun isFullRoot(context: Context): Boolean =
-        context.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1) == 2
+        RootSystemController.hasPrivilegedShell(context)
 
     internal data class IncomingMediaBubble(
         val left: Int,
@@ -3167,22 +3161,6 @@ object VirtualDisplayController {
         return sendTapped
     }
 
-    private fun runRootCommand(command: String, timeoutSec: Long): Pair<Boolean, String> = runCatching {
-        val proc = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-        val out = StringBuilder()
-        val reader = Thread {
-            runCatching {
-                proc.inputStream.bufferedReader().forEachLine { line ->
-                    synchronized(out) { if (out.length < 4000) out.appendLine(line) }
-                }
-            }
-        }.apply {
-            isDaemon = true
-            start()
-        }
-        val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
-        if (!finished) proc.destroyForcibly()
-        reader.join(500)
-        (finished && proc.exitValue() == 0) to synchronized(out) { out.toString().trim() }
-    }.getOrDefault(false to "root exec failed")
+    private fun runRootCommand(command: String, timeoutSec: Long): Pair<Boolean, String> =
+        RootSystemController.execFast(command, timeoutSec.coerceAtLeast(1L) * 1000L)
 }

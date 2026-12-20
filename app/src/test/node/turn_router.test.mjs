@@ -136,48 +136,39 @@ test("classifyAndSplitTurn routes chat_only, action_only, mixed, and floating tu
   assert.equal(rFloat.route, "action_only");
 });
 
-test("Daemon smartSplit routes chat_only to fast LLM, action_only to OpenClaw, and splits mixed turns in two phases", async (t) => {
-  const dataDir = mkTempDir("jarvis-smart-split-");
+test("Daemon routes chat, action, and mixed turns uniformly through OpenClaw when engine=openclaw", async (t) => {
+  const dataDir = mkTempDir("jarvis-openclaw-unified-");
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
-  const callOrder = [];
   const fastRequests = [];
   const gwRequests = [];
 
   const mockFastLlm = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
-    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    fastRequests.push(body);
-    callOrder.push("fast");
-
-    const sysText = body.messages.find((m) => m.role === "system")?.content || "";
-    const reply = sysText.includes("第一阶段")
-      ? "先抱紧主人~ 这就让后台帮你看一眼。"
-      : "抱抱主人，想你一整天啦！";
-
+    fastRequests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
     res.writeHead(200, { "Content-Type": "text/event-stream" });
-    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "来自直连兜底" } }] })}\n\n`);
     res.write("data: [DONE]\n\n");
     res.end();
   });
   await new Promise((r) => mockFastLlm.listen(0, "127.0.0.1", r));
   t.after(() => mockFastLlm.close());
 
+  let gwFail = false;
   const mockOpenClawGw = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     gwRequests.push(body);
-    callOrder.push("openclaw");
-
-    const sysText = body.messages.find((m) => m.role === "system")?.content || "";
-    const reply = sysText.includes("第二阶段")
-      ? "刚查完：内存占用 52%，CPU 负载 18%。"
-      : "电池当前电量 88%，未在充电。";
-
+    if (gwFail) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "gateway_unavailable" }));
+      return;
+    }
+    const lastUser = [...body.messages].reverse().find((m) => m.role === "user")?.content || "";
     res.writeHead(200, { "Content-Type": "text/event-stream" });
-    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `OpenClaw回应:${lastUser}` } }] })}\n\n`);
     res.write("data: [DONE]\n\n");
     res.end();
   });
@@ -185,11 +176,11 @@ test("Daemon smartSplit routes chat_only to fast LLM, action_only to OpenClaw, a
   t.after(() => mockOpenClawGw.close());
 
   const gwTokPath = path.join(dataDir, "gw.token");
-  fs.writeFileSync(gwTokPath, "gw-split-test-token");
+  fs.writeFileSync(gwTokPath, "gw-unified-test-token");
   const daemon = createDaemonServer({
     port: 0,
     host: "127.0.0.1",
-    daemonToken: "smart-split-token-1234567890",
+    daemonToken: "unified-token-1234567890",
     dataDir,
     gatewayUrl: `http://127.0.0.1:${mockOpenClawGw.address().port}`,
     gatewayTokenFile: gwTokPath,
@@ -199,8 +190,9 @@ test("Daemon smartSplit routes chat_only to fast LLM, action_only to OpenClaw, a
   t.after(() => daemon.stop());
 
   const base = `http://127.0.0.1:${port}`;
-  const headers = { Authorization: "Bearer smart-split-token-1234567890", "Content-Type": "application/json" };
+  const headers = { Authorization: "Bearer unified-token-1234567890", "Content-Type": "application/json" };
 
+  // Even if legacy settings still have smartSplitEnabled: true, all turns must go straight to OpenClaw
   await fetch(`${base}/api/settings`, {
     method: "PUT",
     headers,
@@ -208,103 +200,50 @@ test("Daemon smartSplit routes chat_only to fast LLM, action_only to OpenClaw, a
       engine: "openclaw",
       smartSplitEnabled: true,
       modelBaseUrl: `http://127.0.0.1:${mockFastLlm.address().port}/v1`,
-      modelName: "fast-chat-model",
-      modelApiKey: "fast-key"
+      modelName: "fallback-model",
+      modelApiKey: "fallback-key"
     })
   });
-  await fetch(`${base}/api/sessions`, { method: "POST", headers, body: JSON.stringify({ id: "s_split" }) });
-  const sse = openSessionSse(base, "s_split", headers.Authorization);
+  await fetch(`${base}/api/sessions`, { method: "POST", headers, body: JSON.stringify({ id: "s_unified" }) });
+  const sse = openSessionSse(base, "s_unified", headers.Authorization);
   await sse.ready;
   t.after(() => sse.close());
 
-  // 1. chat_only -> fast LLM only (0 OpenClaw calls)
-  {
-    const postRes = await (await fetch(`${base}/api/sessions/s_split/chat`, {
+  const prompts = [
+    "抱抱我，今天好想你",
+    "帮我查一下手机电量",
+    "抱抱我，顺便帮我查一下手机内存和CPU状态"
+  ];
+  for (let i = 0; i < prompts.length; i++) {
+    const postRes = await (await fetch(`${base}/api/sessions/s_unified/chat`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ text: "抱抱我，今天好想你" })
+      body: JSON.stringify({ text: prompts[i] })
     })).json();
     assert.equal(postRes.ok, true);
     const frames = await sse.waitForRun(postRes.runId);
     const runStart = frames.find((f) => f.event === "run_start")?.data?.data;
-    assert.equal(runStart.route, "chat_only");
-    assert.equal(fastRequests.length, 1);
-    assert.equal(gwRequests.length, 0);
+    assert.equal(runStart.route, "openclaw_direct");
+    assert.equal(fastRequests.length, 0);
+    assert.equal(gwRequests.length, i + 1);
     const finalMsg = frames.find((f) => f.event === "message_done").data.data.message;
-    assert.equal(finalMsg.content, "抱抱主人，想你一整天啦！");
+    assert.ok(finalMsg.content.includes("OpenClaw回应:"));
   }
 
-  // 2. action_only -> OpenClaw only (no extra fast LLM call)
+  // Fallback to native_loop only when OpenClaw actually fails
+  gwFail = true;
   {
-    const postRes = await (await fetch(`${base}/api/sessions/s_split/chat`, {
+    const postRes = await (await fetch(`${base}/api/sessions/s_unified/chat`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ text: "帮我查一下手机电量" })
-    })).json();
-    const frames = await sse.waitForRun(postRes.runId);
-    const runStart = frames.find((f) => f.event === "run_start")?.data?.data;
-    assert.equal(runStart.route, "action_only");
-    assert.equal(fastRequests.length, 1);
-    assert.equal(gwRequests.length, 1);
-    const finalMsg = frames.find((f) => f.event === "message_done").data.data.message;
-    assert.equal(finalMsg.content, "电池当前电量 88%，未在充电。");
-  }
-
-  // 3. mixed -> Phase 1 fast LLM (0 tools), then openclaw_action tool_call + Phase 2 OpenClaw
-  {
-    callOrder.length = 0;
-    const postRes = await (await fetch(`${base}/api/sessions/s_split/chat`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ text: "抱抱我，顺便帮我查一下手机内存和CPU状态" })
-    })).json();
-    const frames = await sse.waitForRun(postRes.runId);
-    const runStart = frames.find((f) => f.event === "run_start")?.data?.data;
-    assert.equal(runStart.route, "mixed");
-    assert.deepEqual(callOrder, ["fast", "openclaw"]);
-    assert.equal(fastRequests.length, 2);
-    assert.equal(gwRequests.length, 2);
-
-    const fastMixedReq = fastRequests[1];
-    assert.equal(fastMixedReq.tools, undefined);
-    assert.ok(fastMixedReq.messages[0].content.includes("第一阶段"));
-
-    const gwMixedReq = gwRequests[1];
-    assert.ok(gwMixedReq.messages[0].content.includes("第二阶段"));
-    assert.ok(gwMixedReq.messages[0].content.includes("先抱紧主人~ 这就让后台帮你看一眼。"));
-    const lastUserMsg = [...gwMixedReq.messages].reverse().find((m) => m.role === "user")?.content || "";
-    assert.ok(lastUserMsg.includes("手机内存和CPU状态"));
-    assert.ok(!lastUserMsg.includes("抱抱我"));
-
-    const toolCallEvt = frames.find((f) => f.event === "tool_call")?.data?.data;
-    const toolResultEvt = frames.find((f) => f.event === "tool_result")?.data?.data;
-    assert.equal(toolCallEvt?.name, "openclaw_action");
-    assert.equal(toolResultEvt?.name, "openclaw_action");
-    assert.equal(toolResultEvt?.result?.ok, true);
-
-    const finalMsg = frames.find((f) => f.event === "message_done").data.data.message;
-    assert.equal(
-      finalMsg.content,
-      "先抱紧主人~ 这就让后台帮你看一眼。\n\n刚查完：内存占用 52%，CPU 负载 18%。"
-    );
-  }
-
-  // 4. Toggle smartSplitEnabled: false -> pure chat routes straight to OpenClaw (openclaw_direct)
-  {
-    await fetch(`${base}/api/settings`, {
-      method: "PUT",
-      headers,
-      body: JSON.stringify({ smartSplitEnabled: false })
-    });
-    const postRes = await (await fetch(`${base}/api/sessions/s_split/chat`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ text: "抱抱我" })
+      body: JSON.stringify({ text: "测试降级" })
     })).json();
     const frames = await sse.waitForRun(postRes.runId);
     const runStart = frames.find((f) => f.event === "run_start")?.data?.data;
     assert.equal(runStart.route, "openclaw_direct");
-    assert.equal(fastRequests.length, 2);
-    assert.equal(gwRequests.length, 3);
+    assert.equal(gwRequests.length, 4);
+    assert.equal(fastRequests.length, 1);
+    const finalMsg = frames.find((f) => f.event === "message_done").data.data.message;
+    assert.equal(finalMsg.content, "来自直连兜底");
   }
 });

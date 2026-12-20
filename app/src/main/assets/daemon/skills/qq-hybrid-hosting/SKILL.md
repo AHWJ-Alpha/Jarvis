@@ -7,13 +7,12 @@ triggers: QQ, 托管, 群聊, 私聊, 代回, 人设, 接管, NapCat, OneBot, �
 
 # Dual-Track Hybrid Hosting & QQ Native Workflow Protocol
 
-1. **自然语言一句话开启「指定QQ群/私聊 + 特定人设」托管（优先 `jarvis_napcat_qq`）**：
-   - 用户说“帮我用【某人设/口吻】接管 QQ 群/私聊 xxx”或“在 3555623299 私聊里按【某性格】回答问题”时，**直接调用**：
-     - 群聊：`jarvis_napcat_qq(action="watch_group", group="群名或群号", persona="详细人设与口吻要求", roleplayMode=true, goal="回复要求")`
-     - 私聊：`jarvis_napcat_qq(action="watch_user", user="QQ号或好友名", persona="详细人设与口吻要求", roleplayMode=true, goal="回复要求")`
-     - 或统一：`jarvis_napcat_qq(action="takeover", type="group"|"private", target="...", persona="...", roleplayMode=true, goal="...")`
-   - 先查状态或需要登录时：用 `action="status"` / `action="login_status"`，必要时调 `action="quick_login"` 发起快捷登录；若仍需手机确认或扫码（`isLogin=false` / `phase=waiting_qrcode`），**严禁调用 `jarvis_intent_open` 弹出浏览器抢占屏幕，也严禁用 `jarvis_root_system` / `jarvis_runtime_tools` 翻找 `webui.json` / `onebot11*.json` 等配置文件或 token**；只需在完成 `watch_group`/`watch_user`/`takeover` 和汇报后立即结束本轮并如实告知用户扫码/确认（返回中若含 `qrCodeUrl` 或 `http://127.0.0.1:6099/webui` 可直接附上），期间系统自动无缝回退 Jarvis 原生 `jarvis_chat_guard` / `jarvis_virtual_screen`。
-   - 取消/更换人设时用 `unwatch_group` / `unwatch_user` 或带 `clearPersona=true`。
+1. **自然语言一句话开启「指定QQ群/私聊 + 特定人设」托管（免 Root 首选 `jarvis_chat_guard`；已装 NapCat 可用 `jarvis_napcat_qq`）**：
+   - 用户说“若之后 QQ 用户 3555623299（暗黑无界）发消息，实时用猫娘人格回复”或“用【某人设】接管某某群/私聊”时：
+     - **免 Root / 无 NapCat 环境**：直接调用 `jarvis_chat_guard(action="watch_user"|"watch_group"|"takeover", target="暗黑无界", uin="3555623299", aliases=["3555623299", "暗黑无界"], package="com.tencent.mobileqq", persona="猫娘人格", roleplayMode=true, replyOnlyWhenMentioned=false, allowForegroundFallback=true)`。
+     - **已部署 NapCat**：调用 `jarvis_napcat_qq(action="watch_user"|"watch_group"|"takeover", ...)`；若当前未部署 NapCat，工具也会自动无缝回退写入 `jarvis_chat_guard`。
+   - 先查状态或需要登录时：用 `action="status"` / `action="login_status"`，必要时调 `action="quick_login"` 发起快捷登录；若仍需手机确认或扫码（`isLogin=false` / `phase=waiting_qrcode`），**严禁调用 `jarvis_intent_open` 弹出浏览器抢占屏幕，也严禁用 `jarvis_root_system` / `jarvis_runtime_tools` 翻找 `webui.json` / `onebot11*.json` 等配置文件或 token**；只需在完成配置和汇报后立即结束本轮。
+   - 取消/更换人设时用 `unwatch_group` / `unwatch_user` / `remove_chat` 或带 `clearPersona=true`。
 
 2. **NapCat 做不到的 QQ 动作直接走 Jarvis 原生 UI 工作流（绝不推脱）**：
    - **发 QQ 空间说说**：`jarvis_phone_action(action="qq_post_qzone", text="说说正文")`

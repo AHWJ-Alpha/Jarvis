@@ -1,9 +1,12 @@
 package com.jarvis.app.runtime
 
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Process
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,6 +37,9 @@ class PhoneWorkflowExecutor(private val context: Context) {
             "qq_post_qzone" -> postQqQzone(arguments)
             "qq_add_friend" -> addQqFriend(arguments)
             "clipboard" -> handleClipboard(arguments)
+            "wait" -> waitSeconds(arguments)
+            "check_bili_triple" -> checkBiliTripleState()
+            "sample_video_frames" -> sampleVideoFrames(arguments)
             else -> CapabilityResult(false, "未知的 phone.action：$action")
         }
     }
@@ -219,7 +225,7 @@ class PhoneWorkflowExecutor(private val context: Context) {
         val width = dm.widthPixels.coerceAtLeast(720)
         val height = dm.heightPixels.coerceAtLeast(1280)
         val centerX = width * 0.52f
-        val fullRoot = context.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1) == 2
+        val fullRoot = RootSystemController.hasPrivilegedShell(context)
 
         fun swipeScreen(startX: Float, startY: Float, endX: Float, endY: Float, durationMs: Long): Boolean {
             if (AccessibilityController.service != null) {
@@ -352,18 +358,94 @@ class PhoneWorkflowExecutor(private val context: Context) {
             }
         }
         if (contact.isNotBlank()) {
-            clickVisibleNodeByKeywords(listOf(contact))
-            Thread.sleep(900)
+            var hitContact = clickVisibleNodeByKeywords(listOf(contact))
+            if (!hitContact && (appTarget.contains("qq", ignoreCase = true) || currentAccessibilityPackage().equals("com.tencent.mobileqq", ignoreCase = true))) {
+                // QQ contact lookup by UIN/name via top search bar when not directly visible in chat list
+                val searchClicked = clickVisibleNodeByKeywords(listOf("搜索", "Search"))
+                if (searchClicked) {
+                    Thread.sleep(500)
+                    if (AccessibilityController.input(contact, context)) {
+                        Thread.sleep(1000)
+                        val snap = AccessibilityController.inspect()
+                        val nodes = snap.optJSONArray("nodes")
+                        val screenH = snap.optJSONObject("bounds")?.let { it.optInt("bottom") - it.optInt("top") } ?: 2400
+                        var bestX = -1f
+                        var bestY = -1f
+                        if (nodes != null) {
+                            for (i in 0 until nodes.length()) {
+                                val n = nodes.optJSONObject(i) ?: continue
+                                if (n.optBoolean("editable")) continue
+                                val b = n.optJSONObject("bounds") ?: continue
+                                val top = b.optInt("top", 0)
+                                val bottom = b.optInt("bottom", 0)
+                                val cy = (top + bottom) / 2f
+                                if (cy < screenH * 0.14f) continue
+                                val label = (n.optString("text") + " " + n.optString("description")).trim()
+                                if (label.contains(contact, ignoreCase = true)) {
+                                    bestX = (b.optInt("left") + b.optInt("right")) / 2f
+                                    bestY = cy
+                                    break
+                                }
+                            }
+                        }
+                        if (bestX > 0f && bestY > 0f) {
+                            hitContact = AccessibilityController.click(bestX, bestY)
+                        } else {
+                            hitContact = clickVisibleNodeByKeywords(listOf(contact))
+                        }
+                    }
+                }
+            }
+            if (hitContact) Thread.sleep(900)
         }
 
+        val expectedPkg = arguments.optString("expectedPackage", "").trim()
+        val isQqTarget = appTarget.contains("qq", ignoreCase = true) ||
+            expectedPkg.equals("com.tencent.mobileqq", ignoreCase = true) ||
+            currentAccessibilityPackage().equals("com.tencent.mobileqq", ignoreCase = true)
+        val requireSendClick = arguments.optBoolean("requireSendClick", false) || isQqTarget
         if (AccessibilityController.service == null) {
             return CapabilityResult(false, "发消息需要启用 Jarvis 无障碍服务以定位输入框和发送按钮")
         }
-        var inputOk = AccessibilityController.input(text)
-        if (!inputOk) {
-            clickEditableOrHintNode()
-            Thread.sleep(450)
-            inputOk = AccessibilityController.input(text)
+        if (expectedPkg.isNotBlank()) {
+            val curPkg = currentAccessibilityPackage()
+            if (!curPkg.equals(expectedPkg, ignoreCase = true)) {
+                return CapabilityResult(
+                    false,
+                    "当前前台应用为「${curPkg.ifBlank { "未知" }}」而非目标「$expectedPkg」，已中止输入以防误发到其他应用"
+                )
+            }
+        }
+        var inputOk: Boolean
+        if (requireSendClick || expectedPkg.isNotBlank()) {
+            val composer = findChatComposerNode()
+                ?: return CapabilityResult(
+                    false,
+                    "未找到底部聊天输入框（已过滤顶部搜索框），请确认已进入对应聊天会话",
+                    JSONObject().put("screen", AccessibilityController.inspect())
+                )
+            composer.optJSONObject("bounds")?.let { b ->
+                val cx = (b.optInt("left") + b.optInt("right")) / 2f
+                val cy = (b.optInt("top") + b.optInt("bottom")) / 2f
+                AccessibilityController.click(cx, cy)
+                Thread.sleep(250)
+            }
+            if (expectedPkg.isNotBlank() && !currentAccessibilityPackage().equals(expectedPkg, ignoreCase = true)) {
+                return CapabilityResult(false, "聚焦输入框前已离开目标应用「$expectedPkg」，已中止输入")
+            }
+            inputOk = AccessibilityController.input(
+                text,
+                context,
+                preferredViewId = composer.optString("viewId", ""),
+                preferBottomNonSearch = true
+            )
+        } else {
+            inputOk = AccessibilityController.input(text, context, preferBottomNonSearch = true)
+            if (!inputOk) {
+                clickEditableOrHintNode()
+                Thread.sleep(450)
+                inputOk = AccessibilityController.input(text, context, preferBottomNonSearch = true)
+            }
         }
         if (!inputOk) {
             return CapabilityResult(
@@ -379,16 +461,427 @@ class PhoneWorkflowExecutor(private val context: Context) {
         } else false
         Thread.sleep(500)
         val afterScreen = AccessibilityController.inspect()
+        val resultOk = if (requireSendClick) sent else true
         return CapabilityResult(
-            true,
+            resultOk,
             if (sent) "已填入消息并点击发送按钮：「${text.take(60)}」"
             else "已将消息填入输入框：「${text.take(60)}」（未自动匹配到发送按钮，请核对界面后点击发送）",
             JSONObject().put("inputSuccess", true).put("sendClicked", sent).put("screen", afterScreen)
         )
     }
 
+    private fun checkBiliTripleState(): CapabilityResult {
+        if (AccessibilityController.service == null) {
+            return CapabilityResult(false, "检测 B站三连状态需要启用 Jarvis 无障碍服务")
+        }
+        val snapshot = AccessibilityController.inspect()
+        val curPkg = snapshot.optString("package", "").trim()
+        if (!curPkg.equals("tv.danmaku.bili", ignoreCase = true)) {
+            return CapabilityResult(
+                false,
+                "当前前台不是哔哩哔哩（正在 ${curPkg.ifBlank { "未知" }}），请先切回哔哩哔哩并重新检查",
+                JSONObject()
+                    .put("needRecoverApp", true)
+                    .put("currentPackage", curPkg)
+                    .put("expectedPackage", "tv.danmaku.bili")
+            )
+        }
+        val bounds = snapshot.optJSONObject("bounds")
+        val screenW = (bounds?.optInt("right", 1080) ?: 1080) - (bounds?.optInt("left", 0) ?: 0)
+        val screenH = (bounds?.optInt("bottom", 2400) ?: 2400) - (bounds?.optInt("top", 0) ?: 0)
+        val orientation = snapshot.optString("orientation", if (screenW > screenH) "landscape" else "portrait")
+        if (orientation == "landscape") {
+            return CapabilityResult(
+                false,
+                "当前为横屏全屏模式，请先执行 back 退回竖屏详情页后再检测/执行三连",
+                JSONObject()
+                    .put("needPortrait", true)
+                    .put("orientation", "landscape")
+                    .put("package", curPkg)
+            )
+        }
+        val nodes = snapshot.optJSONArray("nodes") ?: JSONArray()
+        val bvRegex = Regex("BV[0-9A-Za-z]{10}")
+        var bvid = ""
+        var title = ""
+        var dislikeY = -1
+        var likeNode: JSONObject? = null
+        var coinNode: JSONObject? = null
+        var favNode: JSONObject? = null
+
+        val allNodes = ArrayList<JSONObject>(nodes.length())
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            allNodes.add(n)
+            val txt = n.optString("text", "").trim()
+            val desc = n.optString("description", "").trim()
+            val vid = n.optString("viewId", "").lowercase()
+            if (bvid.isEmpty()) {
+                val m = bvRegex.find("$txt $desc")
+                if (m != null) bvid = m.value
+            }
+            if (title.isEmpty() && txt.length in 6..80 && !txt.contains("评论") && !txt.contains("粉丝") &&
+                (vid.contains("title") || (n.optJSONObject("bounds")?.optInt("top", 0) ?: 0) in (screenH / 4)..(screenH * 2 / 3))
+            ) {
+                if (!txt.matches(Regex("^[0-9万.]+$"))) title = txt
+            }
+            if (txt == "不喜欢" || desc.contains("不喜欢")) {
+                val nb = n.optJSONObject("bounds")
+                if (nb != null) dislikeY = (nb.optInt("top") + nb.optInt("bottom")) / 2
+            }
+            if (likeNode == null && (vid.contains("frame1") || vid.endsWith("/like") || desc.contains("点赞"))) likeNode = n
+            if (coinNode == null && (vid.contains("frame3") || vid.endsWith("/coin") || desc.contains("投币"))) coinNode = n
+            if (favNode == null && (vid.contains("frame4") || vid.contains("collect") || vid.endsWith("/fav") || desc.contains("收藏"))) favNode = n
+        }
+
+        // Universal fallback using the horizontal action bar anchored on "不喜欢"
+        if (dislikeY > 0 && (likeNode == null || coinNode == null || favNode == null)) {
+            val band = allNodes.mapNotNull { n ->
+                val nb = n.optJSONObject("bounds") ?: return@mapNotNull null
+                val cy = (nb.optInt("top") + nb.optInt("bottom")) / 2
+                val cx = (nb.optInt("left") + nb.optInt("right")) / 2
+                if (kotlin.math.abs(cy - dislikeY) <= (screenH * 0.06f).toInt()) Triple(cx, cy, n) else null
+            }.sortedBy { it.first }
+            if (likeNode == null) {
+                likeNode = band.firstOrNull { it.first < screenW * 0.24f }?.third
+            }
+            if (coinNode == null) {
+                coinNode = band.firstOrNull { it.first in (screenW * 0.40f).toInt()..(screenW * 0.62f).toInt() }?.third
+            }
+            if (favNode == null) {
+                favNode = band.firstOrNull { it.first in (screenW * 0.62f).toInt()..(screenW * 0.84f).toInt() }?.third
+            }
+        }
+
+        fun nodeBtnInfo(n: JSONObject?, defaultXFraction: Float): Triple<Int, Int, String> {
+            val nb = n?.optJSONObject("bounds")
+            if (nb != null) {
+                return Triple(
+                    (nb.optInt("left") + nb.optInt("right")) / 2,
+                    (nb.optInt("top") + nb.optInt("bottom")) / 2,
+                    n.optString("text", "").trim()
+                )
+            }
+            val fx = (screenW * defaultXFraction).toInt()
+            val fy = if (dislikeY > 0) dislikeY else (screenH * 0.56f).toInt()
+            return Triple(fx, fy, "")
+        }
+
+        val likeInfo = nodeBtnInfo(likeNode, 0.11f)
+        val coinInfo = nodeBtnInfo(coinNode, 0.50f)
+        val favInfo = nodeBtnInfo(favNode, 0.70f)
+
+        val bmp = AccessibilityController.captureDisplay0Bitmap(context)
+        fun sampleActivePink(cx: Int, cy: Int): Boolean {
+            if (bmp == null || screenW <= 0 || screenH <= 0) return false
+            val scaleX = bmp.width.toFloat() / screenW.toFloat()
+            val scaleY = bmp.height.toFloat() / screenH.toFloat()
+            val bx = (cx * scaleX).toInt()
+            val iconTop = ((cy - (screenH * 0.045f)) * scaleY).toInt().coerceIn(0, bmp.height - 1)
+            val iconBottom = ((cy + (screenH * 0.015f)) * scaleY).toInt().coerceIn(0, bmp.height - 1)
+            val halfW = ((screenW * 0.055f) * scaleX).toInt()
+            val left = (bx - halfW).coerceIn(0, bmp.width - 1)
+            val right = (bx + halfW).coerceIn(0, bmp.width - 1)
+            var total = 0
+            var pink = 0
+            val step = 3
+            var y = iconTop
+            while (y <= iconBottom) {
+                var x = left
+                while (x <= right) {
+                    val c = bmp.getPixel(x, y)
+                    val r = (c shr 16) and 0xFF
+                    val g = (c shr 8) and 0xFF
+                    val b = c and 0xFF
+                    if (isBiliActivePink(r, g, b)) pink += 1
+                    total += 1
+                    x += step
+                }
+                y += step
+            }
+            return total > 0 && (pink.toFloat() / total.toFloat()) >= 0.02f
+        }
+
+        val liked = try {
+            likeNode?.optBoolean("selected", false) == true || sampleActivePink(likeInfo.first, likeInfo.second)
+        } catch (_: Throwable) { false }
+        val coined = try {
+            coinNode?.optBoolean("selected", false) == true || sampleActivePink(coinInfo.first, coinInfo.second)
+        } catch (_: Throwable) { false }
+        val favorited = try {
+            favNode?.optBoolean("selected", false) == true || sampleActivePink(favInfo.first, favInfo.second)
+        } catch (_: Throwable) { false }
+        val screenshotOk = bmp != null
+        runCatching { bmp?.recycle() }
+
+        val tripleComplete = liked && coined && favorited
+        val data = JSONObject()
+            .put("package", curPkg)
+            .put("orientation", orientation)
+            .put("bvid", bvid)
+            .put("title", title)
+            .put("screenshotOk", screenshotOk)
+            .put("liked", liked)
+            .put("coined", coined)
+            .put("favorited", favorited)
+            .put("tripleComplete", tripleComplete)
+            .put("likeButton", JSONObject().put("x", likeInfo.first).put("y", likeInfo.second).put("text", likeInfo.third))
+            .put("coinButton", JSONObject().put("x", coinInfo.first).put("y", coinInfo.second).put("text", coinInfo.third))
+            .put("favButton", JSONObject().put("x", favInfo.first).put("y", favInfo.second).put("text", favInfo.third))
+
+        val msg = if (tripleComplete) {
+            "三连已全部点亮（bvid=${bvid.ifBlank { "未知" }}，点赞/投币/收藏均已完成，无需重复点击）"
+        } else {
+            "三连检测：bvid=${bvid.ifBlank { "未知" }} | 点赞=$liked 投币=$coined 收藏=$favorited（未全部完成）"
+        }
+        return CapabilityResult(true, msg, data)
+    }
+
+    private fun sampleVideoFrames(arguments: JSONObject): CapabilityResult {
+        if (AccessibilityController.service == null) {
+            return CapabilityResult(false, "视频抽帧需要启用 Jarvis 无障碍服务")
+        }
+        val mode = arguments.optString("mode", "quick").trim().lowercase().let {
+            if (it == "detailed" || it == "full") "detailed" else "quick"
+        }
+        val overrideCount = if (arguments.has("sampleCount")) arguments.optInt("sampleCount", 0) else null
+        val ratios = buildSampleRatios(mode, overrideCount)
+        val settleMs = arguments.optLong("settleMs", 1300L).coerceIn(600L, 3000L)
+        val startMs = System.currentTimeMillis()
+
+        val initSnap = AccessibilityController.inspect()
+        val expectedPkg = initSnap.optString("package", "").trim()
+        if (expectedPkg.isBlank()) {
+            return CapabilityResult(false, "未检测到当前前台应用，请先打开视频播放页")
+        }
+        val initBounds = initSnap.optJSONObject("bounds")
+        val screenW = (initBounds?.optInt("right", 1080) ?: 1080) - (initBounds?.optInt("left", 0) ?: 0)
+        val screenH = (initBounds?.optInt("bottom", 2400) ?: 2400) - (initBounds?.optInt("top", 0) ?: 0)
+        val orientation = initSnap.optString("orientation", if (screenW > screenH) "landscape" else "portrait")
+        val isLandscape = orientation == "landscape"
+
+        val bvRegex = Regex("BV[0-9A-Za-z]{10}")
+        var bvid = ""
+        var title = ""
+        val initNodes = initSnap.optJSONArray("nodes") ?: JSONArray()
+        for (i in 0 until initNodes.length()) {
+            val n = initNodes.optJSONObject(i) ?: continue
+            val txt = n.optString("text", "").trim()
+            val desc = n.optString("description", "").trim()
+            val vid = n.optString("viewId", "").lowercase()
+            if (bvid.isEmpty()) {
+                bvRegex.find("$txt $desc")?.let { bvid = it.value }
+            }
+            if (title.isEmpty() && txt.length in 6..80 && !txt.contains("评论") && !txt.contains("粉丝") &&
+                (vid.contains("title") || (!isLandscape && (n.optJSONObject("bounds")?.optInt("top", 0) ?: 0) in (screenH / 4)..(screenH * 2 / 3)))
+            ) {
+                if (!txt.matches(Regex("^[0-9万.]+$"))) title = txt
+            }
+        }
+
+        val playerTapX = screenW * 0.50f
+        val playerTapY = if (isLandscape) screenH * 0.45f else screenH * 0.16f
+
+        fun findSeekBar(): Triple<Float, Float, Float>? {
+            val snap = AccessibilityController.inspect()
+            val nodes = snap.optJSONArray("nodes") ?: return null
+            val timeRegex = Regex("\\b\\d{1,2}:\\d{2}\\b")
+            var timeLeftX = -1f
+            var timeRightX = -1f
+            var timeY = -1f
+            for (i in 0 until nodes.length()) {
+                val n = nodes.optJSONObject(i) ?: continue
+                val cls = n.optString("class", "")
+                val vid = n.optString("viewId", "").lowercase()
+                val txt = n.optString("text", "").trim()
+                val b = n.optJSONObject("bounds") ?: continue
+                if (cls.contains("SeekBar", ignoreCase = true) || vid.contains("seek")) {
+                    val l = b.optInt("left", 0).toFloat()
+                    val r = b.optInt("right", 0).toFloat()
+                    val t = b.optInt("top", 0).toFloat()
+                    val bt = b.optInt("bottom", 0).toFloat()
+                    if ((r - l) > screenW * 0.30f && bt > t) {
+                        val inset = (r - l) * 0.03f
+                        return Triple(l + inset, r - inset, (t + bt) / 2f)
+                    }
+                }
+                if (timeRegex.containsMatchIn(txt)) {
+                    val cx = (b.optInt("left") + b.optInt("right")) / 2f
+                    val cy = (b.optInt("top") + b.optInt("bottom")) / 2f
+                    if (isLandscape && cy > screenH * 0.65f) {
+                        if (cx < screenW * 0.25f) { timeLeftX = b.optInt("right").toFloat(); timeY = cy }
+                        else if (cx > screenW * 0.75f) { timeRightX = b.optInt("left").toFloat(); if (timeY < 0f) timeY = cy }
+                    }
+                }
+            }
+            if (isLandscape && timeLeftX > 0f && timeRightX > timeLeftX + screenW * 0.4f && timeY > 0f) {
+                return Triple(timeLeftX + screenW * 0.015f, timeRightX - screenW * 0.015f, timeY)
+            }
+            return null
+        }
+
+        fun areControlsVisible(): Boolean {
+            val snap = AccessibilityController.inspect()
+            val nodes = snap.optJSONArray("nodes") ?: return false
+            for (i in 0 until nodes.length()) {
+                val n = nodes.optJSONObject(i) ?: continue
+                val cls = n.optString("class", "")
+                val t = n.optString("text", "")
+                val d = n.optString("description", "")
+                if (cls.contains("SeekBar", ignoreCase = true) ||
+                    t.contains("倍速") || t.contains("720P") || t.contains("1080P") ||
+                    t.contains("发个友善的弹幕") || d.contains("暂停") || d.contains("播放")
+                ) return true
+            }
+            return false
+        }
+
+        // Reveal player controls only if hidden, then discover SeekBar bounds
+        if (!areControlsVisible()) {
+            AccessibilityController.click(playerTapX, playerTapY)
+            Thread.sleep(450L)
+        }
+        val detectedBar = findSeekBar()
+        val barLeft = detectedBar?.first ?: if (isLandscape) screenW * 0.11f else screenW * 0.15f
+        val barRight = detectedBar?.second ?: if (isLandscape) screenW * 0.89f else screenW * 0.72f
+        val barY = detectedBar?.third ?: if (isLandscape) screenH * 0.84f else screenH * 0.255f
+
+        val topRatio = if (isLandscape) 0.0f else 0.03f
+        val bottomRatio = if (isLandscape) 0.96f else 0.34f
+        val samples = JSONArray()
+        var interruptedPkg = ""
+
+        for (ratio in ratios) {
+            val checkSnap = AccessibilityController.inspect()
+            val curPkg = checkSnap.optString("package", "").trim()
+            if (curPkg.isNotEmpty() && !curPkg.equals(expectedPkg, ignoreCase = true)) {
+                interruptedPkg = curPkg
+                break
+            }
+            // Ensure controls are visible (do NOT blindly toggle-hide them!)
+            if (!areControlsVisible()) {
+                AccessibilityController.click(playerTapX, playerTapY)
+                Thread.sleep(350L)
+            }
+            val targetX = barLeft + (barRight - barLeft) * ratio.coerceIn(0.03f, 0.97f)
+            // Small horizontal nudge on the seekbar is more reliable than a bare tap in Bilibili player
+            val startX = (targetX - 18f).coerceAtLeast(barLeft)
+            AccessibilityController.swipe(
+                JSONObject()
+                    .put("x", startX)
+                    .put("y", barY)
+                    .put("endX", targetX)
+                    .put("endY", barY)
+                    .put("durationMs", 180)
+            )
+            Thread.sleep(settleMs)
+
+            val bmp = AccessibilityController.captureDisplay0Bitmap(context)
+            val lines = if (bmp != null) {
+                try {
+                    AccessibilityController.ocrBitmapRegion(bmp, context, topRatio, bottomRatio, maxLines = 16)
+                } finally {
+                    runCatching { bmp.recycle() }
+                }
+            } else {
+                emptyList()
+            }
+            samples.put(
+                JSONObject()
+                    .put("progress", "${Math.round(ratio * 100)}%")
+                    .put("lines", JSONArray(lines))
+            )
+        }
+
+        val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+        if (interruptedPkg.isNotEmpty()) {
+            return CapabilityResult(
+                false,
+                "抽帧途中前台切换为 $interruptedPkg（原为 $expectedPkg），已安全中止，请切回后重采",
+                JSONObject()
+                    .put("interrupted", true)
+                    .put("currentPackage", interruptedPkg)
+                    .put("expectedPackage", expectedPkg)
+                    .put("sampleCount", samples.length())
+                    .put("samples", samples)
+                    .put("elapsedMs", elapsedMs)
+            )
+        }
+
+        val data = JSONObject()
+            .put("mode", mode)
+            .put("package", expectedPkg)
+            .put("orientation", orientation)
+            .put("bvid", bvid)
+            .put("title", title)
+            .put("seekBarDetected", detectedBar != null)
+            .put("sampleCount", samples.length())
+            .put("elapsedMs", elapsedMs)
+            .put("samples", samples)
+        return CapabilityResult(
+            true,
+            "已完成视频${if (mode == "detailed") "详读" else "快速"}抽帧（${samples.length()} 帧，耗时 ${elapsedMs / 1000.0}s）",
+            data
+        )
+    }
+
+    private fun waitSeconds(arguments: JSONObject): CapabilityResult {
+        val seconds = arguments.optInt("seconds", 5).coerceIn(1, 25)
+        val inspectAfter = arguments.optBoolean("inspectAfter", true)
+        Thread.sleep(seconds * 1000L)
+        val data = JSONObject().put("waitedSeconds", seconds)
+        if (inspectAfter && AccessibilityController.service != null) {
+            data.put("screen", AccessibilityController.inspect())
+        }
+        return CapabilityResult(true, "已等待 ${seconds} 秒", data)
+    }
+
+    private fun currentAccessibilityPackage(): String {
+        val pkg = AccessibilityController.inspect().optString("package").trim()
+        return pkg.ifBlank { ForegroundAppTracker.currentPackage().orEmpty().trim() }
+    }
+
+    private fun waitForPackage(expectedPkg: String, timeoutMs: Long = 2_800L): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(300L)
+        while (System.currentTimeMillis() < deadline) {
+            if (currentAccessibilityPackage().equals(expectedPkg, ignoreCase = true)) return true
+            Thread.sleep(250)
+        }
+        return currentAccessibilityPackage().equals(expectedPkg, ignoreCase = true)
+    }
+
+    private fun sendPendingIntentAllowBal(pi: PendingIntent): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val opts = ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                .toBundle()
+            pi.send(context, 0, null, null, null, null, opts)
+        } else {
+            pi.send()
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun launchTargetAppViaPrivilegedOrIntent(pkg: String, uin: String = ""): Boolean {
+        val userId = Process.myUid() / 100000
+        val hasPriv = RootSystemController.hasPrivilegedShell(context)
+        if (pkg.equals("com.tencent.mobileqq", ignoreCase = true) && uin.length >= 5 && uin.all { it.isDigit() } && hasPriv) {
+            val (ok, _) = RootSystemController.execFast(
+                "am start --user $userId -a android.intent.action.VIEW -d 'mqqwpa://im/chat?chat_type=wpa&uin=$uin&version=1' com.tencent.mobileqq",
+                5_000L
+            )
+            if (ok && waitForPackage(pkg, 2_200L)) return true
+        }
+        if (hasPriv) {
+            val (ok, _) = RootSystemController.execFast("monkey -p $pkg -c android.intent.category.LAUNCHER 1", 5_000L)
+            if (ok && waitForPackage(pkg, 2_800L)) return true
+        }
+        openAppByNameOrPackage(pkg)
+        return waitForPackage(pkg, 2_500L)
+    }
+
     /**
-     * 回复最新通知（优先走 Android RemoteInput 免切屏秒回；若该通知无快捷回复入口，则自动打开通知跳转页并填入发送）。
+     * 回复最新通知（优先走 Android RemoteInput 免切屏秒回；若该通知无快捷回复入口，则允许 BAL 跳转目标聊天页并严格校验前台包名与发送点击）。
      */
     private fun replyNotification(arguments: JSONObject): CapabilityResult {
         val replyText = arguments.optString("text").trim()
@@ -397,6 +890,8 @@ class PhoneWorkflowExecutor(private val context: Context) {
         val pkgQuery = arguments.optString("package", arguments.optString("app", "")).trim()
         val resolvedPkg = resolveAliasPackage(pkgQuery) ?: pkgQuery
         val titleQuery = arguments.optString("title", arguments.optString("contact", "")).trim()
+        val contactName = arguments.optString("contact", titleQuery).trim()
+        val uin = arguments.optString("uin", "").trim()
         val allowForegroundOpen = arguments.optBoolean("allowForegroundOpen", false)
 
         val target = NotificationController.findMatchingAction(key, resolvedPkg, titleQuery)
@@ -431,25 +926,67 @@ class PhoneWorkflowExecutor(private val context: Context) {
             return CapabilityResult(false, "已禁止后台静默守护抢占主屏幕发送（通知不支持 RemoteInput 且未在虚拟屏就绪）")
         }
 
-        if (target == null) {
+        if (target == null && targetPkg.isBlank()) {
             return CapabilityResult(false, "未找到匹配的最近通知（package=$resolvedPkg, title=$titleQuery），可先用 jarvis_notification_read 查看通知列表或改用后台虚拟屏接管")
         }
 
-        // 优先级 3：仅当通知既不支持直回也不在虚拟屏接管中时，才允许打开通知页发送
-        val contentIntent = target.contentIntent
-        if (contentIntent != null) {
-            val opened = runCatching { contentIntent.send(); true }.getOrDefault(false)
-            if (opened) {
-                Thread.sleep(1400)
-                val uiSent = sendMessage(JSONObject().put("text", replyText).put("tapSend", true))
+        // 优先级 3：BAL 安全打开通知页 -> 失败则 Shizuku/Root 拉起目标 App/QQ 直达会话 -> 严格校验前台包名 -> 输入并确认点击「发送」
+        val keepInChatIfAlreadyOpen = arguments.optBoolean("keepInChatIfAlreadyOpen", false)
+        val alreadyInTargetChat = targetPkg.isNotBlank() &&
+            currentAccessibilityPackage().equals(targetPkg, ignoreCase = true) &&
+            hasChatComposerInput()
+        if (!alreadyInTargetChat) {
+            var inTarget = false
+            val contentIntent = target?.contentIntent
+            if (contentIntent != null) {
+                sendPendingIntentAllowBal(contentIntent)
+                inTarget = if (targetPkg.isNotBlank()) waitForPackage(targetPkg, 2_400L) else { Thread.sleep(1_200L); true }
+            }
+            if (!inTarget && targetPkg.isNotBlank()) {
+                inTarget = launchTargetAppViaPrivilegedOrIntent(targetPkg, uin)
+            }
+            if (!inTarget && targetPkg.isNotBlank()) {
+                return CapabilityResult(false, "未能将目标应用($targetPkg)切至前台，已中止发送防误输入")
+            }
+            Thread.sleep(600L)
+            if (!hasChatComposerInput() && contactName.isNotBlank()) {
+                val cleanName = ChatGuard24hManager.normalizeNotificationTitle(contactName).ifBlank { contactName }
+                clickVisibleNodeByKeywords(listOf(cleanName))
+                val waitDeadline = System.currentTimeMillis() + 2_500L
+                while (System.currentTimeMillis() < waitDeadline) {
+                    if (hasChatComposerInput()) break
+                    Thread.sleep(250L)
+                }
+                if (!hasChatComposerInput()) {
+                    return CapabilityResult(
+                        false,
+                        "未能进入「$cleanName」聊天窗口（未找到底部聊天输入框），已中止防误输入到搜索框"
+                    )
+                }
+            } else if (!hasChatComposerInput()) {
                 return CapabilityResult(
-                    uiSent.ok,
-                    "通知不支持后台直回，已打开「${target.title}」页面并执行发送：${uiSent.message}",
-                    uiSent.data.put("mode", "opened_notification_ui")
+                    false,
+                    "当前界面未找到底部聊天输入框（已过滤顶部搜索框），已中止发送"
                 )
             }
         }
-        return CapabilityResult(false, "该通知既不支持快捷回复，也没有可跳转的页面入口")
+        val uiSent = sendMessage(
+            JSONObject()
+                .put("text", replyText)
+                .put("tapSend", true)
+                .put("expectedPackage", targetPkg)
+                .put("requireSendClick", true)
+        )
+        if (uiSent.ok && !(alreadyInTargetChat && keepInChatIfAlreadyOpen)) {
+            Thread.sleep(350L)
+            runCatching { AccessibilityController.global("back") }
+        }
+        return CapabilityResult(
+            uiSent.ok,
+            if (alreadyInTargetChat) "已在当前聊天窗口直接回复「${target?.title ?: contactName}」：${uiSent.message}"
+            else "通知不支持后台直回，已打开「${target?.title ?: contactName}」页面并执行发送：${uiSent.message}",
+            uiSent.data.put("mode", if (alreadyInTargetChat) "foreground_chat_direct" else "opened_notification_ui")
+        )
     }
 
     private fun handleClipboard(arguments: JSONObject): CapabilityResult {
@@ -726,6 +1263,20 @@ class PhoneWorkflowExecutor(private val context: Context) {
         return false
     }
 
+    private fun findChatComposerNode(): JSONObject? {
+        val snapshot = AccessibilityController.inspect()
+        val screenHeight = snapshot.optJSONObject("bounds")?.let { it.optInt("bottom", 0) - it.optInt("top", 0) } ?: 0
+        val nodes = snapshot.optJSONArray("nodes") ?: return null
+        val matches = mutableListOf<JSONObject>()
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            if (isChatComposerNode(n, screenHeight)) matches += n
+        }
+        return matches.maxByOrNull { it.optJSONObject("bounds")?.optInt("bottom", 0) ?: 0 }
+    }
+
+    private fun hasChatComposerInput(): Boolean = findChatComposerNode() != null
+
     private fun hasEditableField(hintKeywords: List<String> = emptyList()): Boolean {
         val nodes = AccessibilityController.inspect().optJSONArray("nodes") ?: return false
         val lowered = hintKeywords.map { it.lowercase() }
@@ -883,16 +1434,33 @@ class PhoneWorkflowExecutor(private val context: Context) {
         return resolveAliasPackage(clean)
     }
 
-    private fun runRootInput(cmd: String): Boolean = runCatching {
-        val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
-        val finished = proc.waitFor(4, TimeUnit.SECONDS)
-        if (!finished) proc.destroyForcibly()
-        finished && proc.exitValue() == 0
-    }.getOrDefault(false)
+    private fun runRootInput(cmd: String): Boolean =
+        RootSystemController.execFast(cmd, 4_000L).first
 
     companion object {
         private const val QQ_PACKAGE = "com.tencent.mobileqq"
         private val SEND_BUTTON_KEYWORDS = listOf("发送", "send", "发表", "发布", "回复", "提交")
+
+        /** Bilibili active pink/coral highlight check for Like/Coin/Favorite icon pixels. */
+        internal fun isBiliActivePink(r: Int, g: Int, b: Int): Boolean =
+            r >= 195 && g <= 155 && b >= 105 && (r - g) >= 45
+
+        /** Progress sample ratios for quick overview (4 frames) or detailed watch (7 frames). */
+        internal fun buildSampleRatios(mode: String, overrideCount: Int? = null): List<Float> {
+            val count = overrideCount?.takeIf { it > 0 }?.coerceIn(2, 8)
+            if (count != null) {
+                if (count == 2) return listOf(0.20f, 0.85f)
+                return (0 until count).map { idx ->
+                    val frac = idx.toFloat() / (count - 1).toFloat()
+                    (0.08f + frac * 0.87f)
+                }
+            }
+            return if (mode.equals("detailed", ignoreCase = true) || mode.equals("full", ignoreCase = true)) {
+                listOf(0.08f, 0.22f, 0.38f, 0.54f, 0.70f, 0.84f, 0.95f)
+            } else {
+                listOf(0.15f, 0.45f, 0.75f, 0.92f)
+            }
+        }
         private val INPUT_HINT_KEYWORDS = listOf("发消息", "输入", "说点什么", "发条评论", "回复", "message")
 
         /** 为纯数字 QQ 号生成个人资料卡 DeepLink，非纯数字返回 null（走 UI 搜索流程）。 */
@@ -936,6 +1504,23 @@ class PhoneWorkflowExecutor(private val context: Context) {
             "termux" to "com.termux",
             "telegram" to "org.telegram.messenger"
         )
+
+        private val SEARCH_INPUT_KEYWORDS = listOf("搜索", "search", "查找", "筛选", "query")
+
+        internal fun isChatComposerNode(node: JSONObject, screenHeight: Int): Boolean {
+            if (!node.optBoolean("editable", false)) return false
+            val hint = node.optString("hint", "").lowercase()
+            val desc = node.optString("description", "").lowercase()
+            val viewId = node.optString("viewId", "").lowercase()
+            if (SEARCH_INPUT_KEYWORDS.any { hint.contains(it) || desc.contains(it) || viewId.contains(it) }) {
+                return false
+            }
+            val bounds = node.optJSONObject("bounds") ?: return false
+            if (screenHeight > 0 && bounds.optInt("top", 0) < (screenHeight * 0.35)) {
+                return false
+            }
+            return true
+        }
 
         fun resolveAliasPackage(query: String): String? =
             APP_ALIASES[query.trim().lowercase()]

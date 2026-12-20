@@ -32,10 +32,89 @@ async function callDaemonLocalTool(toolName, args, fallbackCapability, risk, req
   return { content: [{ type: "text", text: JSON.stringify(errBody) }], details: errBody };
 }
 
+function compactScreenData(screen) {
+  if (!screen || typeof screen !== "object" || !Array.isArray(screen.nodes)) return screen;
+  const nodes = [];
+  for (const n of screen.nodes) {
+    if (!n || typeof n !== "object") continue;
+    const t = String(n.text || "").trim().slice(0, 80);
+    const d = String(n.description || "").trim().slice(0, 60);
+    const h = String(n.hint || "").trim().slice(0, 40);
+    const rawVid = String(n.viewId || "").trim();
+    const id = rawVid ? (rawVid.includes(":id/") ? rawVid.split(":id/")[1] : rawVid) : "";
+    const clk = Boolean(n.clickable);
+    const edt = Boolean(n.editable);
+    const chk = Boolean(n.checkable);
+    const sel = Boolean(n.selected);
+    if (!t && !d && !h && !edt && !chk && !id) continue;
+    const entry = {};
+    if (t) entry.t = t;
+    if (d && d !== t) entry.d = d;
+    if (h) entry.h = h;
+    if (id) entry.id = id;
+    if (clk) entry.clk = 1;
+    if (edt) entry.edt = 1;
+    if (chk) {
+      entry.chk = 1;
+      if (n.checked) entry.chkd = 1;
+    }
+    if (sel) entry.sel = 1;
+    const b = n.bounds;
+    if (b && typeof b === "object") {
+      entry.x = Math.round(((Number(b.left) || 0) + (Number(b.right) || 0)) / 2);
+      entry.y = Math.round(((Number(b.top) || 0) + (Number(b.bottom) || 0)) / 2);
+    }
+    nodes.push(entry);
+    if (nodes.length >= 70) break;
+  }
+  const out = {
+    pkg: screen.package || null,
+    ori: screen.orientation || (screen.bounds && screen.bounds.right > screen.bounds.bottom ? "landscape" : "portrait"),
+    n: nodes.length,
+    nodes
+  };
+  if (screen.bounds && typeof screen.bounds === "object") {
+    out.sz = [screen.bounds.right, screen.bounds.bottom];
+  }
+  return out;
+}
+
+function compactBridgePayload(capability, body) {
+  if (!body || typeof body !== "object") return body;
+  if (capability === "accessibility.inspect" && body.data) {
+    return { ...body, data: compactScreenData(body.data) };
+  }
+  if (capability === "phone.action" && body.data && body.data.screen) {
+    return { ...body, data: { ...body.data, screen: compactScreenData(body.data.screen) } };
+  }
+  if (capability === "ocr.read" && body.data && Array.isArray(body.data.elements)) {
+    const lines = body.data.elements
+      .slice(0, 45)
+      .map((e) => {
+        const txt = String(e.text || "").trim().slice(0, 70);
+        if (!txt) return "";
+        return `${txt}@${Math.round(Number(e.centerX) || 0)},${Math.round(Number(e.centerY) || 0)}`;
+      })
+      .filter(Boolean);
+    return {
+      ok: body.ok,
+      msg: body.message,
+      data: {
+        w: body.data.width,
+        h: body.data.height,
+        lines
+      }
+    };
+  }
+  return body;
+}
+
 async function callBridge(capability, argumentsObject, risk, requiresApproval) {
   const timeoutMs = capability === "runtime.tools"
     ? Math.min(135_000, Math.max(30_000, (Number(argumentsObject?.timeoutSeconds) || 30) * 1000 + 15_000))
-    : (["virtual.screen", "ui.inject", "camera.capture", "ocr.read"].includes(capability) ? 90_000 : 25_000);
+    : capability === "phone.action"
+      ? 90_000
+      : (["virtual.screen", "ui.inject", "camera.capture", "ocr.read"].includes(capability) ? 90_000 : 25_000);
   try {
     const response = await fetch(`${bridgeUrl()}/v1/capabilities`, {
       method: "POST",
@@ -46,7 +125,8 @@ async function callBridge(capability, argumentsObject, risk, requiresApproval) {
       body: JSON.stringify({ capability, arguments: argumentsObject, risk, requiresApproval, approved: false }),
       signal: AbortSignal.timeout(timeoutMs)
     });
-    const body = await response.json();
+    const rawBody = await response.json();
+    const body = compactBridgePayload(capability, rawBody);
     return {
       content: [{ type: "text", text: JSON.stringify(body) }],
       details: body
@@ -71,8 +151,8 @@ function tool(name, label, capability, parameters, risk, requiresApproval) {
   const guidance = {
     "device.info": "Returns the Android user ID and external storage path for this app. Use these for multi-user file checks and root commands.",
     "accessibility.inspect": "Read the current visible app UI (transparently ignoring Jarvis overlays), including viewId, class, checkable/checked/selected states, hint, labeledBy, and screen bounds. Prefer this over uiautomator dump. If WebView or canvas text is missing from nodes, immediately call jarvis_ocr_read for fast local bounding-box OCR.",
-    "accessibility.click": "Tap a visible screen coordinate. Supply numeric x and y from the latest inspect result; this tool does not accept text selectors. Check the UI after tapping.",
-    "accessibility.input": "Set text in the focused editable field, or the first editable field. Supply a nonempty text string.",
+    "accessibility.click": "Tap or long-press a visible screen coordinate. Supply numeric x and y from the latest inspect result; for a long press (such as Bilibili one-tap triple-like 一键三连 on the like button), supply durationMs: 3200 (range 50..6000). Check the UI after tapping.",
+    "accessibility.input": "Set text in the focused editable field, or a target field matching viewId (set preferBottomNonSearch=true in chat apps to avoid hitting the top search bar). Supply a nonempty text string.",
     "app.launch": "Launch an installed app in Jarvis's Android user. Supply its package ID in the package field, for example {package:'jp.pxv.android'}. Inspect the UI to verify the launch.",
     "intent.open": "Open any URI, DeepLink, video link or webpage (for example bilibili://video/BV..., https://..., content://...) with optional action, package and mimeType. Uses root am start --user in Full root mode so background launches succeed even on strict ROMs.",
     "web.browser": "Jarvis's built-in live WebView browser and real-time web search tool! Runs silently in background without hijacking the user's screen, while keeping cookies/DOM/history live so the user can switch into the same browser UI anytime (or you can call action='show'). Actions: search (uses configured Search API Key if set, otherwise searches live via Bing/Baidu/DuckDuckGo/Google in the built-in browser and extracts results), open/navigate (loads any http/https URL), read (extracts page text, links and inputs), click (by selector, text or link index), input (fills selector/index and optionally submits), scroll (down/up/top/bottom), back, forward, reload, show (switches foreground UI to the built-in browser for user control), hide (returns browser to background), status.",
@@ -83,7 +163,7 @@ function tool(name, label, capability, parameters, risk, requiresApproval) {
     "persona.prompts": "Read or autonomously modify Jarvis's persona prompts, worldBook, and all interactive prompt templates (jealousy lock title/body/reject-feedback/forgive-reply/strike-reply, jealousy threshold, custom trigger & coaxing keywords, prank default title/message, and proactive self-directive). action='get'|'update_persona'|'update_jealousy_prompts'|'update_prank_prompts'|'reset_defaults'.",
     "persona.policy": "Inspect or adjust live persona behavior policy, decaying mood vector (positive/concern/playfulness/focus/energy), current focus, and relationship intimacy in Daemon's unified stateEngine. action='get'|'update_policy'|'update_state'|'update_mood'|'update_relationship'.",
     "runtime.tools": "List installed CMake, Clang, Ninja, Make, FFmpeg/FFprobe, Python, Git, curl, wget, jq, OpenSSL, SQLite, tar, unzip, zip, Node.js and Rust tools with action=list, install a missing tool via Termux with action=install and tool=<listed id>, or execute a catalogued tool with action=run, tool=<listed id>, args=[literal argument strings], optional workingDirectory and timeoutSeconds. Run requires Full root mode.",
-    "phone.action": "High-level phone workflows for watching/scrolling short videos, sending chat messages, replying to notifications, QQ Space posting (qq_post_qzone) and adding QQ friends (qq_add_friend) that NapCat cannot do, finding/opening apps by Chinese name, and clipboard operations. action='list_apps'|'open_app'|'scroll_video'|'send_message'|'reply_notification'|'qq_post_qzone'|'qq_add_friend'|'clipboard'. For qq_post_qzone supply text and optional submit (default true). For qq_add_friend supply account (QQ number/phone/nickname), optional greeting, optional remark, optional submit (default true). For open_app supply app (e.g. '抖音'|'B站'|'微信'|'QQ' or package name). For scroll_video supply videoAction ('next'|'previous'|'like'|'pause_resume'|'open_comments'), optional app, optional count (1..10), optional watchSeconds (1..20), optional like (boolean). For send_message supply text, optional app, optional contact, optional tapSend (default true). For reply_notification supply text, optional app/package, optional title/contact (uses fast Android RemoteInput inline reply when available, or opens the notification chat window). For clipboard supply clipboardAction ('get'|'set') and optional text.",
+    "phone.action": "High-level phone workflows: video quick/detailed frame sampling (sample_video_frames), Bilibili portrait triple-like pixel state (check_bili_triple), waiting (wait), sending chat messages (send_message), replying to notifications, QQ Space posting (qq_post_qzone), adding QQ friends (qq_add_friend), opening apps, and clipboard. action='list_apps'|'open_app'|'scroll_video'|'send_message'|'reply_notification'|'qq_post_qzone'|'qq_add_friend'|'clipboard'|'wait'|'check_bili_triple'|'sample_video_frames'. For summarizing a video when the user did NOT ask for a detailed/word-by-word read, ALWAYS call sample_video_frames(mode='quick') ONCE (samples 4 key progress points in ~10-15s and returns OCR lines per frame!); use mode='detailed' (7 points) only when asked to read carefully/thoroughly. In Bilibili portrait video detail page, call check_bili_triple FIRST to get bvid, orientation, button coords, and exact pixel-verified liked/coined/favorited/tripleComplete state! For wait supply seconds (1..25, default 5) and optional inspectAfter (default true). For open_app supply app. For send_message supply text, optional app, optional contact, optional tapSend (default true). For clipboard supply clipboardAction ('get'|'set') and optional text.",
     "napcat.qq": "Dedicated low-token NapCat OneBot v11 protocol channel for QQ hosting! Supports natural-language per-target persona takeover (watch_group/watch_user/takeover with persona & roleplayMode), login_status/quick_login, and automatic fallback to Jarvis native notification guard if offline or not logged in. When login_status/quick_login returns isLogin=false or waiting_qrcode, NEVER call jarvis_intent_open to hijack the screen and NEVER use root/runtime tools to inspect webui.json/token files; just configure the watch target/persona and inform the user cleanly. action='status'|'login_status'|'quick_login'|'auto_detect'|'configure'|'enable'|'disable'|'reconnect'|'takeover'|'watch_group'|'unwatch_group'|'watch_user'|'unwatch_user'|'list_groups'|'list_friends'|'get_history'|'send_group'|'send_private'|'poke'.",
     "plugin.manage": "Inspect, generate/install, enable, disable or remove OpenClaw plugins. action='list'|'install_generated'|'install_zip'|'toggle'|'remove'. For install_generated supply id, name, version, description, tools ([tool_name]), source (ES module exporting default { id, name, register(api) }), and optional enabled (default true). For install_zip supply path to local .zip file.",
     "virtual.screen": "Universal live App/Conversation Takeover & background VirtualDisplay (720x1280) controller: call action='takeover_current' (with optional goal, replyImmediately=true) when the user asks to take over the current foreground conversation or app (QQ, WeChat, TIM, Telegram, Xiaohongshu, Douyin, Bilibili, SMS, etc.) without asking for package/chat names — it auto-detects the active window, reads recent context, replies warmly on the foreground chat when staying there, and seamlessly hands off if the user switches away; use action='inspect_current' to inspect the foreground conversation first, or action='start_takeover' for pure background virtual-display takeover; also supports inspect_screen, tap_text, search, auto_browse, watch, stop_takeover, takeover_status. action='status'|'create'|'launch'|'inspect_current'|'takeover_current'|'takeover_here'|'takeover_foreground'|'start_takeover'|'stop_takeover'|'takeover_status'|'inspect_screen'|'tap_text'|'search'|'watch'|'auto_browse'|'stop_auto_browse'|'interact'|'release'.",
@@ -93,7 +173,7 @@ function tool(name, label, capability, parameters, risk, requiresApproval) {
     "social.watchdog": "Standalone social & messaging assistant: (1) summarize_recent: whenever the user says a single sentence asking to summarize recent messages or unread notifications, call this immediately to aggregate and summarize all messages grouped by app and sender; (2) configure_dnd / dnd_status: reads Android system Do-Not-Disturb (Zen Mode / InterruptionFilter) state automatically (followSystemDnd=true by default) and auto-replies politely when system DND is active; (3) read_messages: read live chat screen bubbles (incoming/outgoing) and contact histories; (4) intercept_and_reject / queue_interrogation / trigger_pending_now: send rejection reply and queue next-unlock interrogation. action='status'|'summarize_recent'|'configure_dnd'|'dnd_status'|'configure'|'read_messages'|'intercept_and_reject'|'queue_interrogation'|'trigger_pending_now'.",
     "app.settings": "Read or automatically update ANY Jarvis app setting based on the user's natural-language intent (theme modeOverride 'follow'|'light'|'dark', restrictionMode, commandChannelEnabled, commandPrefix, deepThinkingEnabled, reasoningEffort, modelName, modelBaseUrl, modelChain, deepThinkingModel, visionModel, visionBaseUrl, mentorPrompt, worldBook, floatingEnabled, floatingSizeDp, floatingShape, avatarHideSeconds, doubleGesture, doubleTask, tripleGesture, tripleTask, accessibilityAutoConnect, remoteDeviceControl, followSystemDnd, dndReplyTemplate, dndUseAiPersona). API keys are strictly protected and can NEVER be read or modified by this tool. action='get'|'update'.",
     "skill.handbook": "Consult the built-in 8-chapter 'Jarvis Phone Mastery & Creative Playbook' (action='toc'|'read') to discover advanced multi-tool combos and phone workflows, AND permanently save brand-new creative workflows you invent yourself (action='learn_skill'|'list_learned'|'forget_skill') so your capabilities continuously evolve!",
-    "accessibility.perform": "Act on exactly one live visible node. Required package and selector with exact viewId/text/description/class/editable fields; action click or input, text for input. An ambiguous selector or changed package fails. Prefer this over raw coordinates and use it in saved operation paths.",
+    "accessibility.perform": "Act on a live visible node by exact viewId/text/description (either nested selector object or flat text/desc/viewId fields). action: 'click'|'long_press'|'input' (use 'long_press' with durationMs: 3200 for Bilibili triple-like 一键三连!). Optional index (0-based) disambiguates when multiple nodes match. Prefer this over raw coordinates and inspect afterward.",
     "accessibility.swipe": "Swipe from x,y to endX,endY on the current screen (required params: x, y, endX, endY; optional durationMs). Inspect or run ocr.read before and after; saved swipes require a screen fingerprint guard.",
     "cognitive.runtime": "Inspect and manage Jarvis's Persistent Cognitive Runtime: read the unified WorldModel snapshot (battery, temperature, thermalStatus, screenOn, foregroundApp, virtualDisplay, moodVector, selfState), manage persistent Intentions/checkpoints that auto-recover after app restart, view AttentionGate decisions and structured tool audit logs, update selfState focus, or configure the 5-tier ToolPolicyEngine (READ/LOW/REVERSIBLE/EXTERNAL/HIGH). action='status'|'world_snapshot'|'intentions_list'|'intention_upsert'|'intention_update'|'recover_intentions'|'attention_log'|'update_focus'|'policy_status'|'policy_update'|'audit_recent'.",
     "workspace.manage": "Workspaces are YOUR own turf ('她的地盘，想怎么安排怎么安排'). Autonomously list/inspect/create/update/rename/archive/delete/switch workspaces, customize room signs (description), set per-workspace persona/worldBook overrides, organize conversations (move_conversation, rename_conversation, archive_conversation, unarchive_conversation, delete_conversation), and write/read/append/delete notes, diaries, or plans inside each workspace's local turf directory (plus read-only access to any SAF directory bound by the user).",
@@ -125,8 +205,11 @@ export default {
       }
     }, "HIGH", false), { name: "jarvis_operation_memory" });
     api.registerTool(() => tool("jarvis_accessibility_perform", "Jarvis Selector Action", "accessibility.perform", {
-      type: "object", additionalProperties: true, required: ["package", "selector", "action"], properties: {
-        package: { type: "string" }, action: { type: "string", enum: ["click", "input"] }, text: { type: "string", maxLength: 4000 },
+      type: "object", additionalProperties: true, required: ["action"], properties: {
+        package: { type: "string" }, action: { type: "string", enum: ["click", "long_press", "long_click", "input"] }, text: { type: "string", maxLength: 4000 },
+        desc: { type: "string" }, description: { type: "string" }, viewId: { type: "string" },
+        durationMs: { type: "integer", minimum: 400, maximum: 6000 },
+        index: { type: "integer", minimum: 0 },
         selector: { type: "object", additionalProperties: true, properties: {
           viewId: { type: "string" }, text: { type: "string" }, description: { type: "string" }, class: { type: "string" },
           editable: { type: "boolean" }, contains: { type: "boolean" }
@@ -150,7 +233,12 @@ export default {
     }, "HIGH", false), { name: "jarvis_runtime_tools" });
     api.registerTool(() => tool("jarvis_phone_action", "Jarvis Phone Video, Messaging, Qzone & QQ Native Workflows", "phone.action", {
       type: "object", additionalProperties: true, required: ["action"], properties: {
-        action: { type: "string", enum: ["list_apps", "open_app", "scroll_video", "send_message", "reply_notification", "qq_post_qzone", "qq_add_friend", "clipboard"] },
+        action: { type: "string", enum: ["list_apps", "open_app", "scroll_video", "send_message", "reply_notification", "qq_post_qzone", "qq_add_friend", "clipboard", "wait", "check_bili_triple", "sample_video_frames"] },
+        mode: { type: "string", enum: ["quick", "detailed"] },
+        sampleCount: { type: "integer", minimum: 2, maximum: 8 },
+        settleMs: { type: "integer", minimum: 600, maximum: 3000 },
+        seconds: { type: "integer", minimum: 1, maximum: 25 },
+        inspectAfter: { type: "boolean" },
         query: { type: "string", maxLength: 200 },
         app: { type: "string", maxLength: 200 },
         package: { type: "string", maxLength: 150 },
@@ -408,14 +496,16 @@ export default {
     }, "HIGH", false), { name: "jarvis_chat_guard" });
     api.registerTool(() => tool("jarvis_camera_capture", "Jarvis Camera Capture", "camera.capture", empty, "MEDIUM", true), { name: "jarvis_camera_capture" });
     api.registerTool(() => tool("jarvis_accessibility_inspect", "Jarvis Accessibility Inspect", "accessibility.inspect", empty, "LOW", false), { name: "jarvis_accessibility_inspect" });
-    api.registerTool(() => tool("jarvis_accessibility_click", "Jarvis Accessibility Click", "accessibility.click", {
+    api.registerTool(() => tool("jarvis_accessibility_click", "Jarvis Accessibility Click / Long Press", "accessibility.click", {
       type: "object", additionalProperties: true, required: ["x", "y"], properties: {
-        x: { type: "number" }, y: { type: "number" }
+        x: { type: "number" }, y: { type: "number" }, durationMs: { type: "integer", minimum: 50, maximum: 6000 }
       }
-    }, "HIGH", true), { name: "jarvis_accessibility_click" });
+    }, "HIGH", false), { name: "jarvis_accessibility_click" });
     api.registerTool(() => tool("jarvis_accessibility_input", "Jarvis Accessibility Input", "accessibility.input", {
       type: "object", additionalProperties: true, required: ["text"], properties: {
-        text: { type: "string", minLength: 1, maxLength: 4000 }
+        text: { type: "string", minLength: 1, maxLength: 4000 },
+        viewId: { type: "string" },
+        preferBottomNonSearch: { type: "boolean" }
       }
     }, "HIGH", false), { name: "jarvis_accessibility_input" });
     api.registerTool(() => tool("jarvis_accessibility_global", "Jarvis Accessibility Global Action", "accessibility.global", {

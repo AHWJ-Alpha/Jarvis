@@ -56,10 +56,12 @@ import com.jarvis.app.runtime.JarvisBridgeService
 import com.jarvis.app.runtime.JarvisDaemonProcessManager
 import com.jarvis.app.runtime.NotificationController
 import com.jarvis.app.runtime.RootSystemController
+import com.jarvis.app.runtime.ShizukuBridge
 import com.jarvis.app.runtime.SocialWatchdogManager
 import com.jarvis.app.runtime.VoicePlaybackManager
 import com.jarvis.app.runtime.VoiceRecorderEngine
 import org.json.JSONObject
+import rikka.shizuku.Shizuku
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
@@ -85,6 +87,14 @@ class MainActivity : ComponentActivity() {
     @Volatile private var lastVoiceLevelEmitMs = 0L
     private val connecting = AtomicBoolean(false)
     private val voiceRecorder = VoiceRecorderEngine()
+
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == ShizukuBridge.REQUEST_CODE_PERMISSION) {
+            val detail = JSONObject(JarvisNativeBridge().getPrivilegeStatus())
+                .put("grantResult", grantResult)
+            dispatchJsEvent("jarvis:privilege-changed", detail)
+        }
+    }
 
     private val recordPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val resumeVoice = pendingMicStartAfterPermission
@@ -164,6 +174,9 @@ class MainActivity : ComponentActivity() {
         }
         val baseBg = Color.parseColor(if (isDark) "#070B15" else "#EEF4FF")
 
+        ShizukuBridge.initPackage(this)
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
+
         acceptFloatingIntent(intent)
 
         val root = FrameLayout(this).apply {
@@ -172,6 +185,9 @@ class MainActivity : ComponentActivity() {
 
         webView = WebView(this).apply {
             setBackgroundColor(baseBg)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -249,11 +265,13 @@ class MainActivity : ComponentActivity() {
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
             topInsetDp = (bars.top / density).roundToInt()
-            bottomInsetDp = (bars.bottom / density).roundToInt()
+            bottomInsetDp = if (ime.bottom > 0) 0 else (bars.bottom / density).roundToInt()
             leftInsetDp = (bars.left / density).roundToInt()
             rightInsetDp = (bars.right / density).roundToInt()
+            root.setPadding(0, 0, 0, ime.bottom)
             injectInsetsCss()
             insets
         }
@@ -332,6 +350,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         voiceRecorder.cancel()
         VoicePlaybackManager.stop()
         if (this::webView.isInitialized) webView.destroy()
@@ -347,7 +366,7 @@ class MainActivity : ComponentActivity() {
             setPadding(56, 72, 56, 72)
         }
         val title = TextView(this).apply {
-            text = "Jarvis · 超级小爱控制台"
+            text = "Jarvis"
             textSize = 20f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Color.parseColor(if (isDark) "#EEF3FF" else "#161E31"))
@@ -490,7 +509,8 @@ class MainActivity : ComponentActivity() {
         val js = "document.documentElement.style.setProperty('--safe-top','${top}px');" +
             "document.documentElement.style.setProperty('--safe-bottom','${bottom}px');" +
             "document.documentElement.style.setProperty('--safe-left','${left}px');" +
-            "document.documentElement.style.setProperty('--safe-right','${right}px');"
+            "document.documentElement.style.setProperty('--safe-right','${right}px');" +
+            "if(window.scrollY||window.scrollX)window.scrollTo(0,0);"
         runOnUiThread {
             if (this::webView.isInitialized) webView.evaluateJavascript(js, null)
         }
@@ -649,11 +669,11 @@ class MainActivity : ComponentActivity() {
         fun getPermissionsStatus(): String {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             val batteryIgnored = pm?.isIgnoringBatteryOptimizations(packageName) ?: false
-            val rootEnabled = getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1) == 2
+            val rootEnabled = com.jarvis.app.runtime.RootSystemController.hasPrivilegedShell(this@MainActivity)
             return JSONObject()
                 .put("accessibility", AccessibilityStartupManager(this@MainActivity).isEnabled())
                 .put("overlay", Settings.canDrawOverlays(this@MainActivity))
-                .put("notifications", NotificationController.active)
+                .put("notifications", com.jarvis.app.runtime.AutomationManager(this@MainActivity).hasNotificationAccess())
                 .put("batteryIgnored", batteryIgnored)
                 .put("root", rootEnabled)
                 .put("microphone", VoiceRecorderEngine.hasRecordPermission(this@MainActivity))
@@ -834,6 +854,49 @@ class MainActivity : ComponentActivity() {
                 .put("left", leftInsetDp)
                 .put("right", rightInsetDp)
                 .toString()
+
+        @JavascriptInterface
+        fun getPrivilegeStatus(): String {
+            ShizukuBridge.initPackage(this@MainActivity)
+            val rootMode = getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1)
+            val backend = RootSystemController.activeBackend(this@MainActivity)
+            val alive = ShizukuBridge.isBinderAlive()
+            val granted = ShizukuBridge.hasPermission()
+            return JSONObject()
+                .put("backend", backend.key)
+                .put("backendLabel", backend.label)
+                .put("rootMode", rootMode)
+                .put("shizukuInstalled", ShizukuBridge.isInstalled(this@MainActivity))
+                .put("shizukuAlive", alive)
+                .put("shizukuGranted", granted)
+                .put("shizukuUid", if (alive) ShizukuBridge.shizukuUid() else -1)
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun requestShizukuPermission(): Boolean {
+            ShizukuBridge.initPackage(this@MainActivity)
+            return ShizukuBridge.requestPermission()
+        }
+
+        @JavascriptInterface
+        fun openShizukuApp(): Boolean {
+            val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api") ?: return false
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return runCatching {
+                startActivity(launch)
+                true
+            }.getOrDefault(false)
+        }
+
+        @JavascriptInterface
+        fun grantAllPrivilegedPermissions(): String {
+            val res = RootSystemController.grantAllPermissions(this@MainActivity)
+            return JSONObject()
+                .put("ok", res.ok)
+                .put("message", res.message)
+                .toString()
+        }
     }
 
     companion object {

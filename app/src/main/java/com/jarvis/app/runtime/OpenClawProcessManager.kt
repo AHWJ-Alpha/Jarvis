@@ -40,6 +40,7 @@ class OpenClawProcessManager private constructor(private val context: Context) {
     suspend fun start(): RuntimeLaunchResult = mutex.withLock { withContext(Dispatchers.IO) {
         val bootStart = System.currentTimeMillis()
         sleepingByGovernor = false
+        lastActivityAtMs = bootStart
         BootstrapController(context).bootstrap()
         if (!File(runtime, "node").isFile || !File(runtime, "openclaw.mjs").isFile) {
             return@withContext RuntimeLaunchResult(false, RuntimeMode.EMBEDDED, "内置运行时文件不完整；请使用运行时修复")
@@ -112,6 +113,7 @@ class OpenClawProcessManager private constructor(private val context: Context) {
         }
         process = launched
         lastLaunchedAtMs = System.currentTimeMillis()
+        lastActivityAtMs = lastLaunchedAtMs
         repeat(90) {
             if (healthy()) {
                 lastHealthyAtMs = System.currentTimeMillis()
@@ -199,11 +201,20 @@ class OpenClawProcessManager private constructor(private val context: Context) {
     ): String {
         val proc = process
         if (proc == null || !proc.isAlive) return "not_running"
+        if (mutex.isLocked) {
+            lastActivityAtMs = nowMs
+            return "starting"
+        }
+        val sinceLaunchMs = if (lastLaunchedAtMs > 0L) (nowMs - lastLaunchedAtMs).coerceAtLeast(0L) else Long.MAX_VALUE
+        if (sinceLaunchMs < 90_000L) {
+            lastActivityAtMs = nowMs
+            return "boot_grace"
+        }
         if (hasActiveWork) {
             lastActivityAtMs = nowMs
             return "active"
         }
-        val baseTs = if (lastActivityAtMs > 0L) lastActivityAtMs else nowMs
+        val baseTs = maxOf(lastActivityAtMs, lastLaunchedAtMs).let { if (it > 0L) it else nowMs }
         val idleMs = (nowMs - baseTs).coerceAtLeast(0L)
         val sinceRecycleMs = if (lastRecycledAtMs > 0L) (nowMs - lastRecycledAtMs).coerceAtLeast(0L) else Long.MAX_VALUE
         val rssMb = currentProcessRssMb()
@@ -242,6 +253,8 @@ class OpenClawProcessManager private constructor(private val context: Context) {
         }
         process = null
         lastHealthyAtMs = 0L
+        lastActivityAtMs = 0L
+        lastLaunchedAtMs = 0L
     }
 
     internal enum class MemoryAction { KEEP, RECYCLE_RESTART, IDLE_SLEEP }

@@ -142,51 +142,48 @@ object ScreenVisionGlance {
         }
     }
 
+    private fun compressBitmapToBase64(rawBmp: Bitmap): String {
+        val scaled = scaleDown(rawBmp, 720)
+        if (scaled !== rawBmp) rawBmp.recycle()
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 60, out)
+        scaled.recycle()
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
     private fun compressFileToBase64(context: Context, path: String): String? {
-        var tempCopy: File? = null
         return try {
-            var file = File(path)
-            if (!file.canRead()) {
-                val copy = File(context.cacheDir, "jarvis_shot_${System.currentTimeMillis()}.img")
+            val file = File(path)
+            val rawBmp = if (file.canRead() && file.length() >= 1024L) {
+                BitmapFactory.decodeFile(file.absolutePath)
+            } else {
                 val safeSrc = path.replace("'", "'\\''")
-                val proc = ProcessBuilder("su", "-c", "cp '$safeSrc' '${copy.absolutePath}' && chmod 644 '${copy.absolutePath}'")
-                    .redirectErrorStream(true).start()
-                if (proc.waitFor(4, TimeUnit.SECONDS) && copy.isFile && copy.length() >= 1024L) {
-                    tempCopy = copy
-                    file = copy
-                }
-            }
-            if (!file.isFile || file.length() < 1024L) return null
-            val rawBmp = BitmapFactory.decodeFile(file.absolutePath) ?: return null
-            val scaled = scaleDown(rawBmp, 720)
-            if (scaled !== rawBmp) rawBmp.recycle()
-            val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 60, out)
-            scaled.recycle()
-            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                val bytes = RootSystemController.execBinary("cat '$safeSrc'", 4_000L)
+                if (bytes != null && bytes.size >= 1024) BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
+            } ?: return null
+            compressBitmapToBase64(rawBmp)
         } catch (_: Exception) {
             null
-        } finally {
-            runCatching { tempCopy?.delete() }
         }
     }
 
     private fun captureCompressedBase64(context: Context): String? {
-        val tmpFile = File(context.cacheDir, "jarvis_glance_${System.currentTimeMillis()}.png")
         return try {
-            val path = tmpFile.absolutePath
-            val cmd = "screencap -p '$path' && chmod 644 '$path'"
-            val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
-            val done = proc.waitFor(6, TimeUnit.SECONDS)
-            if (!done) {
-                proc.destroyForcibly()
-                return null
+            val bytes = RootSystemController.execBinary("screencap -p", 6_000L)
+            if (bytes != null && bytes.size >= 1024) {
+                val rawBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                if (rawBmp != null) return compressBitmapToBase64(rawBmp)
             }
-            compressFileToBase64(context, path)
+            val tmpFile = File(context.cacheDir, "jarvis_glance_${System.currentTimeMillis()}.png")
+            try {
+                val p = tmpFile.absolutePath
+                val (ok, _) = RootSystemController.execFast("screencap -p '$p' && chmod 644 '$p'", 6_000L)
+                if (!ok) null else compressFileToBase64(context, p)
+            } finally {
+                runCatching { tmpFile.delete() }
+            }
         } catch (_: Exception) {
             null
-        } finally {
-            runCatching { tmpFile.delete() }
         }
     }
 

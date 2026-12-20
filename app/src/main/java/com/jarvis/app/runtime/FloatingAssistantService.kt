@@ -1887,17 +1887,36 @@ class FloatingAssistantService : Service() {
                     val sid = DaemonClient.resolveActiveSessionId(this@FloatingAssistantService)
                     if (sid != null) {
                         activeDaemonSessionId = sid
+                        var hasContentToken = false
+                        var lastThinkingUiAt = 0L
                         DaemonClient.sendChatAndStream(
                             context = this@FloatingAssistantService,
                             sessionId = sid,
                             prompt = prompt,
                             source = "floating",
                             onDelta = { partial ->
+                                hasContentToken = partial.isNotEmpty()
                                 if (mySeq == floatingRunSeq.get()) {
                                     mainHandler.post {
                                         if (mySeq == floatingRunSeq.get()) {
                                             activeStreamingText = partial
                                             updateChatMessagesUi(partial)
+                                        }
+                                    }
+                                }
+                            },
+                            onThinking = { thinking ->
+                                val now = System.currentTimeMillis()
+                                if (!hasContentToken && mySeq == floatingRunSeq.get() && now - lastThinkingUiAt >= 200L) {
+                                    lastThinkingUiAt = now
+                                    val preview = thinking.trim().replace(Regex("\\s+"), " ").takeLast(60)
+                                    val len = thinking.length
+                                    mainHandler.post {
+                                        if (!hasContentToken && mySeq == floatingRunSeq.get()) {
+                                            statusText?.text = "正在思考…（${len}字）"
+                                            val hint = if (preview.isNotEmpty()) "思考中：$preview" else "正在思考…"
+                                            activeStreamingText = hint
+                                            updateChatMessagesUi(hint)
                                         }
                                     }
                                 }
@@ -3211,7 +3230,7 @@ class FloatingAssistantService : Service() {
         val pendingIntent = PendingIntent.getActivity(this, 18792, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(com.jarvis.app.R.drawable.ic_notification_jarvis)
             .setContentTitle("Jarvis 悬浮助手运行中")
             .setContentText("点按悬浮球语音下达任务，或打开小窗对话")
             .setContentIntent(pendingIntent)

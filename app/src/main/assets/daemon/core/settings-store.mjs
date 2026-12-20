@@ -3,7 +3,7 @@ import { ensureDir, readJson, writeJsonAtomic } from "./storage.mjs";
 
 const DEFAULT_SETTINGS = {
   engine: "openclaw",
-  smartSplitEnabled: true,
+  smartSplitEnabled: false,
   modelBaseUrl: "",
   modelName: "",
   modelChain: "",
@@ -16,6 +16,7 @@ const DEFAULT_SETTINGS = {
   remoteAccessEnabled: false,
   remoteDeviceControl: false,
   themeMode: "follow",
+  accentColor: "#2563eb",
   rootMode: 1,
   voiceAutoSpeak: false,
   voiceAutoSend: false,
@@ -72,6 +73,9 @@ export function createSettingsStore(dataDir, authStore) {
       if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k)) continue;
       if (k === "engine") {
         next.engine = v === "native_loop" ? "native_loop" : "openclaw";
+      } else if (k === "accentColor") {
+        const hex = String(v || "").trim().toLowerCase();
+        next.accentColor = /^#[0-9a-f]{6}$/.test(hex) ? hex : current.accentColor;
       } else if (k === "sttProvider") {
         const s = String(v || "").trim().toLowerCase();
         next.sttProvider = VALID_STT_PROVIDERS.has(s) ? s : current.sttProvider;

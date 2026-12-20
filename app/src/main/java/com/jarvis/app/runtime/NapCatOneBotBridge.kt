@@ -1738,6 +1738,23 @@ object NapCatOneBotBridge {
                 if (raw.isBlank()) {
                     return CapabilityResult(false, "takeover 需要提供 group/user/target 参数")
                 }
+                if (!isNapCatPresentOrConfiguredForQq(appCtx) || !isActiveForQq(appCtx)) {
+                    val guardArgs = JSONObject(arguments.toString())
+                        .put("action", if (asGroup) "watch_group" else "watch_user")
+                        .put("target", raw)
+                        .put("package", "com.tencent.mobileqq")
+                        .put("replyOnlyWhenMentioned", arguments.optBoolean("replyOnlyWhenMentioned", false))
+                        .put("allowForegroundFallback", arguments.optBoolean("allowForegroundFallback", true))
+                    if (!guardArgs.has("roleplayMode") && guardArgs.optString("persona", guardArgs.optString("style", "")).isNotBlank()) {
+                        guardArgs.put("roleplayMode", true)
+                    }
+                    val guardRes = ChatGuard24hManager.executeCapability(appCtx, guardArgs)
+                    return CapabilityResult(
+                        guardRes.ok,
+                        "当前未启用 NapCat（免 Root 模式），已自动切换至 Jarvis 原生 24h QQ 实时守护：${guardRes.message}",
+                        guardRes.data.put("fallbackChannel", "chat_guard_native")
+                    )
+                }
                 val id = if (asGroup) resolveGroupId(cfg, raw) else resolveUserId(cfg, raw)
                 if (id == null) {
                     return CapabilityResult(false, "未能解析 QQ ${if (asGroup) "群" else "用户"}「$raw」（可传纯数字号，或先登录后用 list_groups/list_friends 刷新）")
@@ -1754,9 +1771,32 @@ object NapCatOneBotBridge {
             }
             "watch_group", "unwatch_group" -> {
                 val target = arguments.optString("group", arguments.optString("target", arguments.optString("groupId", ""))).trim()
+                val add = action == "watch_group"
+                if (add && (!isNapCatPresentOrConfiguredForQq(appCtx) || !isActiveForQq(appCtx))) {
+                    val guardArgs = JSONObject(arguments.toString())
+                        .put("action", "watch_group")
+                        .put("target", target)
+                        .put("package", "com.tencent.mobileqq")
+                        .put("replyOnlyWhenMentioned", arguments.optBoolean("replyOnlyWhenMentioned", false))
+                        .put("allowForegroundFallback", arguments.optBoolean("allowForegroundFallback", true))
+                    if (!guardArgs.has("roleplayMode") && guardArgs.optString("persona", guardArgs.optString("style", "")).isNotBlank()) {
+                        guardArgs.put("roleplayMode", true)
+                    }
+                    val guardRes = ChatGuard24hManager.executeCapability(appCtx, guardArgs)
+                    return CapabilityResult(
+                        guardRes.ok,
+                        "当前未启用 NapCat（免 Root 模式），已自动切换至 Jarvis 原生 24h QQ 群实时守护：${guardRes.message}",
+                        guardRes.data.put("fallbackChannel", "chat_guard_native")
+                    )
+                }
+                if (!add && (!isNapCatPresentOrConfiguredForQq(appCtx) || !isActiveForQq(appCtx))) {
+                    return ChatGuard24hManager.executeCapability(
+                        appCtx,
+                        JSONObject().put("action", "remove_chat").put("target", target)
+                    )
+                }
                 val gid = resolveGroupId(cfg, target)
                     ?: return CapabilityResult(false, "无法解析 QQ 群「$target」，请提供纯数字群号或先确保 NapCat 已登录在线")
-                val add = action == "watch_group"
                 val next = applyWatchTarget(appCtx, cfg, isGroup = true, targetId = gid, add = add, arguments = arguments)
                 if (add) startIfEnabled(appCtx)
                 val gName = groupNameCache[gid]?.takeIf { it.isNotBlank() }?.let { "($it)" }.orEmpty()
@@ -1771,9 +1811,32 @@ object NapCatOneBotBridge {
             }
             "watch_user", "unwatch_user" -> {
                 val target = arguments.optString("user", arguments.optString("target", arguments.optString("userId", ""))).trim()
+                val add = action == "watch_user"
+                if (add && (!isNapCatPresentOrConfiguredForQq(appCtx) || !isActiveForQq(appCtx))) {
+                    val guardArgs = JSONObject(arguments.toString())
+                        .put("action", "watch_user")
+                        .put("target", target)
+                        .put("package", "com.tencent.mobileqq")
+                        .put("replyOnlyWhenMentioned", arguments.optBoolean("replyOnlyWhenMentioned", false))
+                        .put("allowForegroundFallback", arguments.optBoolean("allowForegroundFallback", true))
+                    if (!guardArgs.has("roleplayMode") && guardArgs.optString("persona", guardArgs.optString("style", "")).isNotBlank()) {
+                        guardArgs.put("roleplayMode", true)
+                    }
+                    val guardRes = ChatGuard24hManager.executeCapability(appCtx, guardArgs)
+                    return CapabilityResult(
+                        guardRes.ok,
+                        "当前未启用 NapCat（免 Root 模式），已自动切换至 Jarvis 原生 24h QQ 私聊实时守护：${guardRes.message}",
+                        guardRes.data.put("fallbackChannel", "chat_guard_native")
+                    )
+                }
+                if (!add && (!isNapCatPresentOrConfiguredForQq(appCtx) || !isActiveForQq(appCtx))) {
+                    return ChatGuard24hManager.executeCapability(
+                        appCtx,
+                        JSONObject().put("action", "remove_chat").put("target", target)
+                    )
+                }
                 val uid = resolveUserId(cfg, target)
                     ?: return CapabilityResult(false, "无法解析 QQ 号「$target」，请提供纯数字 QQ 号或好友昵称")
-                val add = action == "watch_user"
                 val next = applyWatchTarget(appCtx, cfg, isGroup = false, targetId = uid, add = add, arguments = arguments)
                 if (add) startIfEnabled(appCtx)
                 val personaNote = if (add) {

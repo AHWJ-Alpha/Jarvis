@@ -17,3 +17,10 @@
 # ML Kit Chinese OCR
 -keep class com.google.mlkit.** { *; }
 -dontwarn com.google.mlkit.**
+
+# Shizuku AIDL UserService
+-keep class com.jarvis.app.runtime.ShizukuShellUserService { *; }
+-keep class com.jarvis.app.runtime.IShizukuShellService { *; }
+-keep class com.jarvis.app.runtime.IShizukuShellService$** { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**

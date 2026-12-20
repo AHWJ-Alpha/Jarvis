@@ -187,6 +187,12 @@ object SystemHealthManager {
         return busyPct.coerceIn(0, 100)
     }
 
+    internal fun parseDumpsysCpuInfoTotal(raw: String): Int {
+        val m = Regex("(\\d+(?:\\.\\d+)?)%\\s+TOTAL", RegexOption.IGNORE_CASE).find(raw) ?: return -1
+        val pct = m.groupValues[1].toDoubleOrNull()?.roundToInt() ?: return -1
+        return pct.coerceIn(0, 100)
+    }
+
     internal fun parseProcLoadAvg(raw: String): Double {
         val v = raw.trim().split(Regex("\\s+")).firstOrNull()?.toDoubleOrNull() ?: return Double.NaN
         return if (v.isFinite() && v > 0.0) v else Double.NaN
@@ -412,8 +418,8 @@ object SystemHealthManager {
         }
     }
 
-    private fun isFullRoot(context: Context): Boolean =
-        context.applicationContext.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1) == 2
+    private fun hasPrivileged(context: Context): Boolean =
+        RootSystemController.hasPrivilegedShell(context)
 
     private fun readDirectOrRoot(context: Context, path: String, rootCmd: String, allowRoot: Boolean): String? {
         runCatching {
@@ -423,13 +429,13 @@ object SystemHealthManager {
                 if (txt.isNotBlank()) return txt
             }
         }
-        if (!allowRoot || !isFullRoot(context)) return null
+        if (!allowRoot || !hasPrivileged(context)) return null
         val (ok, out) = RootSystemController.execFast(rootCmd, 1500L)
         return if (ok && out.isNotBlank()) out else null
     }
 
     private fun sampleCpuUsagePercent(context: Context, allowQuickCpuWindow: Boolean, nowMs: Long): Int = synchronized(cpuLock) {
-        val fullRoot = isFullRoot(context)
+        val privileged = hasPrivileged(context)
         if (!allowQuickCpuWindow && lastCpuPercent >= 0 && (nowMs - lastCpuSampleMs) < 10_000L) {
             return lastCpuPercent
         }
@@ -464,7 +470,7 @@ object SystemHealthManager {
                         return pct
                     }
                 }
-            } else if (fullRoot) {
+            } else if (privileged) {
                 val (ok, out) = RootSystemController.execFast("head -n 1 /proc/stat; sleep 0.15; head -n 1 /proc/stat", 2000L)
                 if (ok && out.isNotBlank()) {
                     val lines = out.lineSequence().filter { it.trimStart().startsWith("cpu ") }.toList()
@@ -488,6 +494,17 @@ object SystemHealthManager {
         if (firstSample != null) {
             lastCpuSample = firstSample
             lastCpuSampleMs = nowMs
+        }
+        if (lastCpuPercent < 0 && privileged) {
+            val (okCpuInfo, rawCpuInfo) = RootSystemController.execFast("dumpsys cpuinfo | tail -n 8", 2500L)
+            if (okCpuInfo && rawCpuInfo.isNotBlank()) {
+                val fallbackPct = parseDumpsysCpuInfoTotal(rawCpuInfo)
+                if (fallbackPct >= 0) {
+                    lastCpuPercent = fallbackPct
+                    lastCpuSampleMs = System.currentTimeMillis()
+                    return fallbackPct
+                }
+            }
         }
         return lastCpuPercent
     }
@@ -639,9 +656,9 @@ object SystemHealthManager {
                     }
                 }
                 var rootCleaned = false
-                if (isFullRoot(appCtx)) {
+                if (hasPrivileged(appCtx)) {
                     val (ok, _) = RootSystemController.execFast(
-                        "am kill-all; pm trim-caches 128M >/dev/null 2>&1; sync; echo 3 > /proc/sys/vm/drop_caches",
+                        "am kill-all; pm trim-caches 128M >/dev/null 2>&1 || true; sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true",
                         6000L
                     )
                     rootCleaned = ok
@@ -680,7 +697,7 @@ object SystemHealthManager {
                     )
                 }
                 val before = sampleVitals(appCtx, dev.batteryTemperatureC, dev.thermalStatus, allowQuickCpuWindow = true)
-                val stopped = if (isFullRoot(appCtx)) {
+                val stopped = if (hasPrivileged(appCtx)) {
                     RootSystemController.execFast("am force-stop $target", 4000L).first
                 } else {
                     val am = runCatching { appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager }.getOrNull()
@@ -700,8 +717,8 @@ object SystemHealthManager {
                 if (pid <= 100 || pid == android.os.Process.myPid()) {
                     return CapabilityResult(false, "拒绝终止无效或受保护的系统/自身进程 PID=$pid")
                 }
-                if (!isFullRoot(appCtx)) {
-                    return CapabilityResult(false, "kill_pid 需要开启 Root 完全模式；请改用 trim_memory")
+                if (!hasPrivileged(appCtx)) {
+                    return CapabilityResult(false, "kill_pid 需要 Shizuku 授权或 Root 完全模式；请改用 trim_memory")
                 }
                 val (okPs, rawPs) = RootSystemController.execFast("ps -p $pid -o PID,PCPU,RSS,USER,NAME", 2000L)
                 val ownUser = ownUidUserName()
@@ -806,7 +823,7 @@ object SystemHealthManager {
 
     private fun collectProcesses(context: Context, fg: String): List<ProcessUsage> {
         val ownUser = ownUidUserName()
-        if (isFullRoot(context)) {
+        if (hasPrivileged(context)) {
             val cmd = "echo '===PS==='; ps -A -o PID,PCPU,RSS,USER,NAME | grep -v '\\[' | sort -k3 -nr | head -n 35; " +
                 "echo '===TOP==='; top -b -n 1 -m 20 -q -o PID,%CPU,RES,USER,NAME -s 2 2>/dev/null | grep -v '\\[' | head -n 22"
             val (ok, out) = RootSystemController.execFast(cmd, 5000L)

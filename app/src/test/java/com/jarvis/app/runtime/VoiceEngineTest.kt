@@ -128,13 +128,13 @@ class VoiceEngineTest {
         assertFalse(light.isDark)
         assertEquals(0xFF161E31.toInt(), light.textPrimary)
         assertEquals(0xFF5D6C89.toInt(), light.textMuted)
-        assertEquals(0xFF4F6EF7.toInt(), light.accent)
+        assertEquals(0xFF2563EB.toInt(), light.accent)
         assertEquals(0xF5F7FAFF.toInt(), light.panelTop)
 
         assertTrue(dark.isDark)
         assertEquals(0xFFEEF3FF.toInt(), dark.textPrimary)
         assertEquals(0xFF98A8C7.toInt(), dark.textMuted)
-        assertEquals(0xFF7C9BFF.toInt(), dark.accent)
+        assertEquals(0xFF60A5FA.toInt(), dark.accent)
         assertEquals(0xF2121A30.toInt(), dark.panelTop)
         assertNotEquals(light.cardBg, dark.cardBg)
 

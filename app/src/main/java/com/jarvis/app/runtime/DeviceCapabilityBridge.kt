@@ -14,6 +14,7 @@ import android.view.KeyEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -49,9 +50,9 @@ class DeviceCapabilityBridge(private val context: Context) {
             if (!path.startsWith("/") || path.contains('\n') || path.contains('\u0000')) return null
             val file = File(path)
             if (file.isFile) return JSONObject().put("path", path).put("size", file.length()).put("modified", file.lastModified())
-            val fullRoot = context.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1) == 2
+            val privileged = RootSystemController.hasPrivilegedShell(context)
             val quoted = "'" + path.replace("'", "'\\''") + "'"
-            val result = rootExec("test -f $quoted && stat -c '%s %Y' $quoted", fullRoot)
+            val result = rootExec("test -f $quoted && stat -c '%s %Y' $quoted", privileged)
             if (!result.ok) return null
             val parts = result.message.trim().split(Regex("\\s+"))
             val size = parts.getOrNull(0)?.toLongOrNull() ?: return null
@@ -96,8 +97,12 @@ class DeviceCapabilityBridge(private val context: Context) {
                 state.toJson()
             )
         }
-        val fullRoot = context.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1) == 2
-        val before = if (request.capability.startsWith("accessibility.")) AccessibilityController.inspect() else JSONObject()
+        val fullRoot = RootSystemController.hasPrivilegedShell(context)
+        val before = if (request.capability.startsWith("accessibility.") && request.capability != "accessibility.inspect") {
+            AccessibilityController.inspect()
+        } else {
+            JSONObject()
+        }
         FloatingAssistantController.operationStarted(request.capability)
         var operationSucceeded = false
         val startMs = System.currentTimeMillis()
@@ -120,6 +125,7 @@ class DeviceCapabilityBridge(private val context: Context) {
             "chat.guard" -> ChatGuard24hManager.executeCapability(context, request.arguments)
             "napcat.qq" -> NapCatOneBotBridge.executeCapability(context, request.arguments)
             "system.health" -> SystemHealthManager.executeCapability(context, request.arguments)
+            "gateway.sync" -> gatewaySync(request.arguments)
             "device.info" -> {
                 val devFacts = CognitiveWorldModel.refreshDeviceFacts(context)
                 val activeIntents = PersistentCognitiveRuntime.intentionStore(context).list()
@@ -204,9 +210,39 @@ class DeviceCapabilityBridge(private val context: Context) {
             "device.info", "camera.capture", "accessibility.inspect", "accessibility.click",
             "accessibility.input", "accessibility.global", "app.launch", "intent.open",
             "device.media", "assistant.overlay", "automation.manage", "companion.memory", "persona.prompts", "workspace.manage",
-            "phone.action", "plugin.manage", "virtual.screen", "cognitive.runtime", "ui.inject", "root.system", "social.watchdog", "app.settings", "skill.handbook", "butler.hub", "chat.guard", "napcat.qq", "system.health",
+            "phone.action", "plugin.manage", "virtual.screen", "cognitive.runtime", "ui.inject", "root.system", "social.watchdog", "app.settings", "skill.handbook", "butler.hub", "chat.guard", "napcat.qq", "system.health", "gateway.sync",
             "scheduler.sync", "web.browser",
             "ocr.read", "notification.read", "root.exec", "accessibility.perform", "accessibility.swipe", "operation.memory", "runtime.tools"
+        )
+    }
+
+    private fun gatewaySync(arguments: JSONObject): CapabilityResult {
+        val cfg = GatewayConfig(context)
+        val changed = runCatching { cfg.synchronize() }.getOrElse {
+            return CapabilityResult(false, "Gateway 配置同步失败：${it.message}")
+        }
+        val ensureRunning = arguments.optBoolean("ensureRunning", false)
+        var started = false
+        var msg = if (changed) "Gateway 配置已同步" else "Gateway 配置已是最新"
+        if (changed || ensureRunning) {
+            val res = runBlocking { OpenClawProcessManager.get(context).start() }
+            started = res.started
+            msg = res.message
+            if (!res.started) {
+                return CapabilityResult(
+                    false,
+                    msg,
+                    JSONObject().put("changed", changed).put("started", false)
+                )
+            }
+        }
+        return CapabilityResult(
+            true,
+            msg,
+            JSONObject()
+                .put("changed", changed)
+                .put("started", started)
+                .put("warning", cfg.lastWarning ?: "")
         )
     }
 
@@ -230,14 +266,28 @@ class DeviceCapabilityBridge(private val context: Context) {
         val x = arguments.optDouble("x", Double.NaN)
         val y = arguments.optDouble("y", Double.NaN)
         if (x.isNaN() || y.isNaN()) return CapabilityResult(false, "需要 x 和 y 坐标")
-        return CapabilityResult(AccessibilityController.click(x.toFloat(), y.toFloat()), "已提交坐标点击")
+        val durationMs = arguments.optLong("durationMs", 80L).coerceIn(50L, 6000L)
+        return CapabilityResult(
+            AccessibilityController.click(x.toFloat(), y.toFloat(), durationMs),
+            if (durationMs >= 400L) "已提交长按手势（${durationMs}ms）" else "已提交坐标点击"
+        )
     }
 
     private fun accessibilityInput(arguments: JSONObject): CapabilityResult {
         if (AccessibilityController.service == null) return CapabilityResult(false, "需要启用 Jarvis 无障碍服务")
         val text = arguments.optString("text")
         if (text.isBlank() || text.length > 4000) return CapabilityResult(false, "输入文字长度无效")
-        return CapabilityResult(AccessibilityController.input(text, context), "已请求向当前输入框写入文字")
+        val preferredViewId = arguments.optString("viewId", arguments.optString("preferredViewId", "")).trim()
+        val preferBottomNonSearch = arguments.optBoolean("preferBottomNonSearch", false)
+        return CapabilityResult(
+            AccessibilityController.input(
+                text,
+                context,
+                preferredViewId = preferredViewId,
+                preferBottomNonSearch = preferBottomNonSearch
+            ),
+            "已请求向输入框写入文字"
+        )
     }
 
     private fun accessibilityGlobal(arguments: JSONObject): CapabilityResult {
@@ -269,7 +319,7 @@ class DeviceCapabilityBridge(private val context: Context) {
         }
         val intent = context.packageManager.getLaunchIntentForPackage(packageName)
             ?: return CapabilityResult(false, "未找到该应用的启动入口")
-        val fullRoot = context.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1) == 2
+        val fullRoot = RootSystemController.hasPrivilegedShell(context)
         val component = intent.component?.flattenToString()
         if (fullRoot && component != null && component.matches(Regex("[A-Za-z0-9_.$/]+"))) {
             // MIUI can silently reject startActivity while Jarvis operates in the background.
@@ -308,11 +358,11 @@ class DeviceCapabilityBridge(private val context: Context) {
     }
 
     private fun rootExec(command: String, fullRoot: Boolean): CapabilityResult {
-        if (!fullRoot || command.isBlank()) return CapabilityResult(false, "root 命令需要先在设置中开启完全模式")
+        if (!fullRoot || command.isBlank()) return CapabilityResult(false, "特权命令需要先授权 Shizuku 或在设置中开启 Root 完全模式")
         return runCatching {
             val (ok, output) = RootSystemController.execFast(command, 10_000L)
-            CapabilityResult(ok, output.ifBlank { "root 命令已执行" })
-        }.getOrElse { CapabilityResult(false, "root 执行失败：${it.message}") }
+            CapabilityResult(ok, output.ifBlank { "特权命令已执行" })
+        }.getOrElse { CapabilityResult(false, "命令执行失败：${it.message}") }
     }
 
     /**
@@ -336,7 +386,7 @@ class DeviceCapabilityBridge(private val context: Context) {
         if (mimeType.isNotEmpty() && !mimeType.matches(Regex("[A-Za-z0-9_+.*-]+/[A-Za-z0-9_+.*-]+"))) {
             return CapabilityResult(false, "mimeType 格式无效")
         }
-        val fullRoot = context.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1) == 2
+        val fullRoot = RootSystemController.hasPrivilegedShell(context)
         val forceFg = arguments.optBoolean("forceForeground", false)
         val redirectVdId = if (pkg.isNotEmpty() && VirtualDisplayController.shouldBlockForegroundLaunch(
                 VirtualDisplayController.isTakingOver(pkg),

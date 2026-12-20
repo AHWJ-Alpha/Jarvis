@@ -4,10 +4,8 @@ import { renderMarkdown } from "../markdown.mjs";
 import {
   abortSessionRun,
   cancelBrowserVoiceCapture,
-  createNewSession,
   deleteSessionById,
   refreshSystemAndSettings,
-  selectSession,
   sendChatMessage,
   showToast,
   speakMessage,
@@ -86,11 +84,28 @@ function isAmbientInterlude(m, idx, list) {
   return false;
 }
 
-export function ChatView({ state }) {
+export function ChatView({
+  state,
+  drawerOpen = false,
+  onToggleDrawer = null,
+  sessionBarVisible = true,
+  onSessionBarInteract = null,
+  onSessionBarBusyChange = null
+}) {
   const [input, setInput] = useState("");
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
+
+  useEffect(() => {
+    onSessionBarBusyChange?.(actionsOpen);
+  }, [actionsOpen, onSessionBarBusyChange]);
+
+  useEffect(() => {
+    if (!sessionBarVisible && actionsOpen) {
+      setActionsOpen(false);
+    }
+  }, [sessionBarVisible, actionsOpen]);
   const msgEndRef = useRef(null);
+  const messagesRef = useRef(null);
   const voiceCtxRef = useRef({ sessionId: "", isRunning: false, autoSend: false });
   const holdVoiceRef = useRef({ pressed: false, timer: null, held: false, suppressClickUntil: 0 });
   const [holdMode, setHoldMode] = useState(false);
@@ -110,11 +125,16 @@ export function ChatView({ state }) {
     autoSend: Boolean(state.settings?.voiceAutoSend)
   };
 
-  const visibleSessions = state.sessions.filter((s) => !s.archivedAt);
-
+  const lastMsg = messages[messages.length - 1];
   useEffect(() => {
-    msgEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, messages[messages.length - 1]?.content?.length]);
+    const el = messagesRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages.length, lastMsg?.content?.length, lastMsg?.thinking?.length, lastMsg?.toolCalls?.length]);
 
   useEffect(() => {
     function onVoice(e) {
@@ -158,17 +178,6 @@ export function ChatView({ state }) {
     } catch {
       setInput(text);
     }
-  }
-
-  async function onCreateSession() {
-    const title = prompt("新对话名称", "新对话");
-    if (title === null) return;
-    await createNewSession({
-      title: title.trim() || "新对话",
-      workspace: activeSession?.workspace || "默认工作区"
-    });
-    setDrawerOpen(false);
-    setActionsOpen(false);
   }
 
   async function onRenameActive() {
@@ -288,36 +297,17 @@ export function ChatView({ state }) {
 
   return html`
     <div class="chat-wrap">
-      <div class="drawer-scrim ${drawerOpen ? "open" : ""}" onClick=${() => setDrawerOpen(false)}></div>
-
-      <aside class="session-panel ${drawerOpen ? "open" : ""}">
-        <div class="row">
-          <strong style="font-size:14px;">最近对话</strong>
-          <span class="spacer"></span>
-          <button class="btn sm primary" onClick=${onCreateSession}>+ 新建</button>
-          <button class="btn sm" onClick=${() => setDrawerOpen(false)} style="display:${drawerOpen ? "inline-flex" : "none"};">✕</button>
-        </div>
-
-        <div style="display:flex;flex-direction:column;gap:4px;">
-          ${visibleSessions.map((s) => html`
-            <div
-              key=${s.id}
-              class="session-item ${s.id === state.activeSessionId ? "active" : ""}"
-              onClick=${() => { selectSession(s.id); setDrawerOpen(false); setActionsOpen(false); }}
-            >
-              <div class="row" style="justify-content:space-between;flex-wrap:nowrap;">
-                <span style="font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.title}</span>
-                <span class="muted" style="font-size:11px;flex-shrink:0;">${s.messageCount || 0} 条</span>
-              </div>
-            </div>
-          `)}
-        </div>
-      </aside>
-
       <section class="chat-main">
-        <div class="chat-header-wrap">
+        <div
+          class="chat-header-wrap ${sessionBarVisible ? "" : "collapsed"}"
+          onPointerDown=${() => onSessionBarInteract?.()}
+        >
           <div class="chat-header">
-            <button class="btn sm session-toggle-btn" onClick=${() => setDrawerOpen((v) => !v)}>会话</button>
+            <button
+              type="button"
+              class="btn sm session-toggle-btn ${drawerOpen ? "primary" : ""}"
+              onClick=${() => onToggleDrawer?.()}
+            >会话</button>
             <div style="min-width:0;flex:1;display:flex;align-items:center;gap:6px;">
               <span style="font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                 ${activeSession ? activeSession.title : "新对话"}
@@ -366,7 +356,7 @@ export function ChatView({ state }) {
           ` : null}
         </div>
 
-        <div class="chat-messages">
+        <div ref=${messagesRef} class="chat-messages">
           ${rollingSummary ? html`
             <details class="trace-box">
               <summary>更早的对话摘要</summary>
@@ -375,8 +365,8 @@ export function ChatView({ state }) {
           ` : null}
 
           ${messages.length === 0 ? html`
-            <div class="xiaoai-hero">
-              <div class="xiaoai-orb-ring">
+            <div class="welcome-hero">
+              <div class="hero-orb-ring">
                 <img src="/assets/avatar.webp" alt=${companionName} />
               </div>
               <div style="font-size:18px;font-weight:700;">Hi，我是 ${companionName}</div>
@@ -416,9 +406,9 @@ export function ChatView({ state }) {
                     <img class="msg-avatar" src="/assets/avatar.webp" alt=${companionName} />
                     <div class="msg-stack">
                       ${m.thinking ? html`
-                        <details class="trace-box">
-                          <summary>思考轨迹</summary>
-                          <div class="muted" style="margin-top:6px;white-space:pre-wrap;">${m.thinking}</div>
+                        <details class="trace-box" open=${m.status === "streaming" && !m.content}>
+                          <summary>${m.status === "streaming" && !m.content ? "思考中…" : "思考轨迹"}</summary>
+                          <div class="muted" style="margin-top:6px;white-space:pre-wrap;max-height:180px;overflow:auto;">${m.thinking}</div>
                         </details>
                       ` : null}
                       ${Array.isArray(m.toolCalls) && m.toolCalls.length > 0 ? html`
@@ -438,12 +428,24 @@ export function ChatView({ state }) {
                         </details>
                       ` : null}
                       <div class="bubble">
-                        ${m.status === "streaming" && !m.content ? html`
-                          <div class="row" style="gap:8px;">
-                            <span class="xiaoai-wave"><span></span><span></span><span></span></span>
-                            <span class="muted">正在组织语言喵...</span>
-                          </div>
-                        ` : html`
+                        ${m.status === "streaming" && !m.content ? (() => {
+                          const calls = Array.isArray(m.toolCalls) ? m.toolCalls : [];
+                          let activeTool = null;
+                          for (let i = calls.length - 1; i >= 0; i -= 1) {
+                            if (calls[i]?.ok === null) { activeTool = calls[i]; break; }
+                          }
+                          const liveLabel = activeTool
+                            ? `正在执行：${activeTool.name === "openclaw_action" ? "OpenClaw 操作" : activeTool.name}…`
+                            : m.thinking
+                              ? "正在思考…"
+                              : "正在连接模型…";
+                          return html`
+                            <div class="row" style="gap:8px;">
+                              <span class="thinking-wave"><span></span><span></span><span></span></span>
+                              <span class="muted">${liveLabel}</span>
+                            </div>
+                          `;
+                        })() : html`
                           <div dangerouslySetInnerHTML=${{ __html: renderMarkdown(m.content || "") }}></div>
                         `}
                       </div>
@@ -537,7 +539,7 @@ export function ChatView({ state }) {
             ${isRecording ? html`
               <button
                 type="button"
-                class="xiaoai-orb-btn danger"
+                class="composer-orb-btn danger"
                 onClick=${onStopVoice}
                 title="停止录音并识别"
               >
@@ -547,7 +549,7 @@ export function ChatView({ state }) {
               ${isRunning ? html`
                 <button
                   type="button"
-                  class="xiaoai-orb-btn danger"
+                  class="composer-orb-btn danger"
                   onClick=${() => abortSessionRun(state.activeSessionId)}
                   title="停止当前执行"
                 >
@@ -557,7 +559,7 @@ export function ChatView({ state }) {
               ${!hasText && hasVoice ? html`
                 <button
                   type="button"
-                  class="xiaoai-orb-btn mic-btn"
+                  class="composer-orb-btn mic-btn"
                   disabled=${isTranscribing}
                   onPointerDown=${onMicPointerDown}
                   onPointerUp=${() => onMicPointerEnd(false)}
@@ -570,7 +572,7 @@ export function ChatView({ state }) {
               ` : html`
                 <button
                   type="submit"
-                  class="xiaoai-orb-btn"
+                  class="composer-orb-btn"
                   disabled=${!hasText || !state.activeSessionId}
                   title=${isRunning ? "发送调整指令" : "发送"}
                 >

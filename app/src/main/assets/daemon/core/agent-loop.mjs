@@ -4,7 +4,6 @@ import path from "node:path";
 import { buildCompactionMessages, buildTurnMessages, heuristicSummarize } from "./context-builder.mjs";
 import { extractAutoMemoryCandidate } from "./memory-engine.mjs";
 import { HARDWARE_TOOL_MAP } from "./bridge-client.mjs";
-import { buildMixedActionMessages, buildMixedChatMessages, classifyAndSplitTurn } from "./turn-router.mjs";
 
 const MAX_TOOL_ROUNDS = 48;
 
@@ -76,6 +75,58 @@ async function* readSseJsonLines(response) {
       } catch {}
     }
   }
+}
+
+export function stripToolCallMarkup(text) {
+  return String(text || "")
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+    .replace(/<tool_call>[\s\S]*$/gi, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function extractInlineToolCalls(text) {
+  const raw = String(text || "");
+  const calls = [];
+  const regex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let match;
+  let idx = 0;
+  while ((match = regex.exec(raw)) !== null) {
+    const body = String(match[1] || "").trim();
+    if (!body) continue;
+    let name = "";
+    let argsObj = {};
+    try {
+      const parsed = JSON.parse(body);
+      if (parsed && typeof parsed === "object" && typeof parsed.name === "string") {
+        name = parsed.name.trim();
+        const argRaw = parsed.arguments ?? parsed.args ?? parsed.parameters ?? {};
+        argsObj = typeof argRaw === "string" ? JSON.parse(argRaw) : (argRaw || {});
+      }
+    } catch {
+      const nlIdx = body.indexOf("\n");
+      if (nlIdx > 0) {
+        const firstLine = body.slice(0, nlIdx).trim().replace(/^[`"'*]+|[`"'*:]+$/g, "");
+        const rest = body.slice(nlIdx + 1).trim();
+        const s = rest.indexOf("{");
+        const e = rest.lastIndexOf("}");
+        if (/^[a-zA-Z0-9_.-]+$/.test(firstLine) && s >= 0 && e > s) {
+          try {
+            name = firstLine;
+            argsObj = JSON.parse(rest.slice(s, e + 1));
+          } catch {}
+        }
+      }
+    }
+    if (name) {
+      calls.push({
+        id: `inline_call_${idx++}_${crypto.randomBytes(3).toString("hex")}`,
+        type: "function",
+        function: { name, arguments: JSON.stringify(argsObj || {}) }
+      });
+    }
+  }
+  return calls;
 }
 
 export function createAgentLoop({
@@ -549,23 +600,11 @@ export function createAgentLoop({
       const settings = settingsStore.loadRaw();
       const secrets = authStore.getSecrets();
       const fastTargets = resolveModelTargets(settings, secrets, modelOverride);
-      const canSmartSplit =
-        effectiveEngine === "openclaw" &&
-        settings.smartSplitEnabled !== false &&
-        fastTargets.length > 0 &&
-        !wasOpenClawSteer;
-      const splitPlan = canSmartSplit
-        ? classifyAndSplitTurn(userText, { source })
-        : {
-            route: effectiveEngine === "openclaw" ? "openclaw_direct" : "native_loop",
-            chatPart: "",
-            actionPart: userText,
-            clauses: []
-          };
+      const route = effectiveEngine === "openclaw" ? "openclaw_direct" : "native_loop";
 
       bus.publish(
         "run_start",
-        { runId, messageId: assistantMsgId, engine: effectiveEngine, route: splitPlan.route, source },
+        { runId, messageId: assistantMsgId, engine: effectiveEngine, route, source },
         sessionId
       );
 
@@ -668,8 +707,24 @@ export function createAgentLoop({
           drainSteers();
           roundContent = "";
           const out = await runWithModelFallback(fastTargets, loopMessages, tools, controller.signal, streamHooks);
+          let effectiveToolCalls = Array.isArray(out.toolCalls) ? out.toolCalls : [];
+          let cleanedRoundContent = out.content || "";
+          if (effectiveToolCalls.length === 0 && /<tool_call>/i.test(cleanedRoundContent)) {
+            const inlineCalls = extractInlineToolCalls(cleanedRoundContent);
+            if (inlineCalls.length > 0) {
+              effectiveToolCalls = inlineCalls;
+              cleanedRoundContent = stripToolCallMarkup(cleanedRoundContent);
+              accumulatedContent = stripToolCallMarkup(accumulatedContent);
+              bus.publish(
+                "message_replace",
+                { runId, messageId: assistantMsgId, content: accumulatedContent },
+                sessionId
+              );
+              flushPartial("streaming", true);
+            }
+          }
 
-          if (!out.toolCalls || out.toolCalls.length === 0) {
+          if (effectiveToolCalls.length === 0) {
             if (drainSteers()) {
               endedOnToolCalls = false;
               continue;
@@ -680,11 +735,11 @@ export function createAgentLoop({
 
           loopMessages.push({
             role: "assistant",
-            content: out.content || "",
-            tool_calls: out.toolCalls
+            content: cleanedRoundContent,
+            tool_calls: effectiveToolCalls
           });
 
-          for (const tc of out.toolCalls) {
+          for (const tc of effectiveToolCalls) {
             if (controller.signal.aborted) break;
             const toolName = tc.function?.name || "";
             let parsedArgs = {};
@@ -746,25 +801,30 @@ export function createAgentLoop({
             await runWithModelFallback(fastTargets, loopMessages, null, controller.signal, streamHooks);
           } catch {}
         }
-      };
 
-      const runFastChatStream = async (chatMessages) => {
-        if (fastTargets.length === 0) {
-          throw new Error("未配置模型接口或模型名称，请在设置中完成配置。");
-        }
-        await runWithModelFallback(fastTargets, chatMessages, null, controller.signal, {
-          reasoningEffort: settings.reasoningEffort || "off",
-          onToken: (delta) => {
-            if (!delta) return;
-            accumulatedContent += delta;
-            bus.publish("token_delta", { runId, messageId: assistantMsgId, delta }, sessionId);
-            flushPartial("streaming");
-          },
-          onThinking: (delta) => {
-            accumulatedThinking += delta;
-            bus.publish("thinking_delta", { runId, messageId: assistantMsgId, delta }, sessionId);
+        // Guard against reasoning models putting the entire final answer into reasoning_content with empty content
+        if (!controller.signal.aborted && !accumulatedContent.trim() && (accumulatedThinking.trim() || toolTrace.length > 0)) {
+          loopMessages.push({
+            role: "user",
+            content: "[系统提示] 请直接把最终结果用自然简洁的中文输出到正文 content，不要只写在思考过程里，不要调用工具。"
+          });
+          roundContent = "";
+          try {
+            await runWithModelFallback(fastTargets, loopMessages, null, controller.signal, streamHooks);
+          } catch {}
+          if (!accumulatedContent.trim()) {
+            const endMatch = /(?:^|[\n\s])end([^\n][\s\S]*)$/i.exec(accumulatedThinking.trim());
+            const lastTool = toolTrace[toolTrace.length - 1];
+            const fallback = endMatch && endMatch[1].trim()
+              ? endMatch[1].trim()
+              : lastTool && lastTool.ok
+                ? `已完成操作（${lastTool.name}），相关规则已生效。`
+                : "本轮已完成处理，但模型未返回正文内容，请重试一次。";
+            accumulatedContent = fallback;
+            bus.publish("token_delta", { runId, messageId: assistantMsgId, delta: fallback }, sessionId);
+            flushPartial("streaming", true);
           }
-        });
+        }
       };
 
       const runOpenClawWithFallback = async (ocMessages, { separatorBeforeFirstToken = false } = {}) => {
@@ -776,28 +836,81 @@ export function createAgentLoop({
         };
         let phaseStreamed = false;
         let sepPending = Boolean(separatorBeforeFirstToken && accumulatedContent);
-        try {
-          await callOpenAiStream(target, ocMessages, null, controller.signal, {
-            onToken: (delta) => {
-              if (!delta) return;
-              if (sepPending) {
-                sepPending = false;
-                if (!accumulatedContent.endsWith("\n\n")) {
-                  const sep = accumulatedContent.endsWith("\n") ? "\n" : "\n\n";
-                  accumulatedContent += sep;
-                  bus.publish("token_delta", { runId, messageId: assistantMsgId, delta: sep }, sessionId);
-                }
+        const invokeGateway = async () => callOpenAiStream(target, ocMessages, null, controller.signal, {
+          onToken: (delta) => {
+            if (!delta) return;
+            if (sepPending) {
+              sepPending = false;
+              if (!accumulatedContent.endsWith("\n\n")) {
+                const sep = accumulatedContent.endsWith("\n") ? "\n" : "\n\n";
+                accumulatedContent += sep;
+                bus.publish("token_delta", { runId, messageId: assistantMsgId, delta: sep }, sessionId);
               }
-              phaseStreamed = true;
-              accumulatedContent += delta;
-              bus.publish("token_delta", { runId, messageId: assistantMsgId, delta }, sessionId);
-              flushPartial("streaming");
-            },
-            onThinking: (delta) => {
-              accumulatedThinking += delta;
-              bus.publish("thinking_delta", { runId, messageId: assistantMsgId, delta }, sessionId);
             }
-          });
+            phaseStreamed = true;
+            accumulatedContent += delta;
+            bus.publish("token_delta", { runId, messageId: assistantMsgId, delta }, sessionId);
+            flushPartial("streaming");
+          },
+          onThinking: (delta) => {
+            accumulatedThinking += delta;
+            bus.publish("thinking_delta", { runId, messageId: assistantMsgId, delta }, sessionId);
+          }
+        });
+        const recoverEmptyContent = () => {
+          if (/<tool_call>/i.test(accumulatedContent)) {
+            accumulatedContent = stripToolCallMarkup(accumulatedContent);
+            bus.publish(
+              "message_replace",
+              { runId, messageId: assistantMsgId, content: accumulatedContent },
+              sessionId
+            );
+            flushPartial("streaming", true);
+          }
+          if (!accumulatedContent.trim() && accumulatedThinking.trim()) {
+            const endMatch = /(?:^|[\n\s])end([^\n][\s\S]*)$/i.exec(accumulatedThinking.trim());
+            const fallback = endMatch && endMatch[1].trim()
+              ? endMatch[1].trim()
+              : "本轮已完成思考，但网关未返回正文内容，请重试一次。";
+            accumulatedContent = fallback;
+            bus.publish("token_delta", { runId, messageId: assistantMsgId, delta: fallback }, sessionId);
+            flushPartial("streaming", true);
+          }
+        };
+        try {
+          let gwOut;
+          try {
+            gwOut = await invokeGateway();
+          } catch (firstErr) {
+            if (controller.signal.aborted || phaseStreamed) throw firstErr;
+            const errMsg = String(firstErr?.message || firstErr?.cause?.code || "");
+            const isConnErr = /ECONNREFUSED|fetch failed|ENOTFOUND|ECONNRESET/i.test(errMsg) ||
+              firstErr?.cause?.code === "ECONNREFUSED";
+            if (isConnErr && bridgeClient && typeof bridgeClient.call === "function") {
+              try {
+                const syncRes = await bridgeClient.call("gateway.sync", { ensureRunning: true }, { timeoutMs: 25_000 });
+                if (syncRes?.ok && !controller.signal.aborted) {
+                  gwOut = await invokeGateway();
+                } else {
+                  throw firstErr;
+                }
+              } catch {
+                throw firstErr;
+              }
+            } else {
+              throw firstErr;
+            }
+          }
+          if (/<tool_call>/i.test(accumulatedContent)) {
+            recoverEmptyContent();
+          }
+          if (!phaseStreamed && !String(gwOut?.content || "").trim() && !accumulatedContent.trim()) {
+            if (fastTargets.length > 0) {
+              await runNativeToolLoop(ocMessages, { separatorBeforeFirstToken });
+              return { engine: "native_loop_fallback" };
+            }
+            recoverEmptyContent();
+          }
           return { engine: "openclaw" };
         } catch (gwErr) {
           if (controller.signal.aborted) throw gwErr;
@@ -809,73 +922,6 @@ export function createAgentLoop({
 
       if (effectiveEngine !== "openclaw") {
         await runNativeToolLoop();
-      } else if (splitPlan.route === "chat_only") {
-        await runFastChatStream(messages);
-      } else if (splitPlan.route === "mixed") {
-        // Phase 1: fast direct conversational reply (0 tools, seconds TTFT)
-        await runFastChatStream(buildMixedChatMessages(messages, splitPlan));
-
-        if (!controller.signal.aborted) {
-          // Phase 2: execute ONLY the extracted action portion via OpenClaw (or native fallback)
-          const actionCallId = "openclaw_split_1";
-          const actionTrace = {
-            id: actionCallId,
-            name: "openclaw_action",
-            args: { task: splitPlan.actionPart },
-            ok: null
-          };
-          toolTrace.push(actionTrace);
-          bus.publish(
-            "tool_call",
-            { runId, messageId: assistantMsgId, toolCallId: actionCallId, name: "openclaw_action", args: { task: splitPlan.actionPart } },
-            sessionId
-          );
-          flushPartial("streaming", true);
-
-          const actionMessages = buildMixedActionMessages(messages, {
-            actionPart: splitPlan.actionPart,
-            phase1Reply: accumulatedContent
-          });
-          try {
-            const phase2 = await runOpenClawWithFallback(actionMessages, { separatorBeforeFirstToken: true });
-            actionTrace.ok = true;
-            bus.publish(
-              "tool_result",
-              {
-                runId,
-                messageId: assistantMsgId,
-                toolCallId: actionCallId,
-                name: "openclaw_action",
-                result: { ok: true, route: "mixed", engine: phase2.engine, task: splitPlan.actionPart }
-              },
-              sessionId
-            );
-            flushPartial("streaming", true);
-          } catch (err) {
-            if (controller.signal.aborted) throw err;
-            actionTrace.ok = false;
-            bus.publish(
-              "tool_result",
-              {
-                runId,
-                messageId: assistantMsgId,
-                toolCallId: actionCallId,
-                name: "openclaw_action",
-                result: { ok: false, route: "mixed", error: err?.message || "openclaw_action_failed" }
-              },
-              sessionId
-            );
-            flushPartial("streaming", true);
-            if (accumulatedContent) {
-              const sep = accumulatedContent.endsWith("\n\n") ? "" : accumulatedContent.endsWith("\n") ? "\n" : "\n\n";
-              const errNote = `${sep}（后台操作执行失败：${err?.message || "请稍后重试"}）`;
-              accumulatedContent += errNote;
-              bus.publish("token_delta", { runId, messageId: assistantMsgId, delta: errNote }, sessionId);
-            } else {
-              throw err;
-            }
-          }
-        }
       } else {
         await runOpenClawWithFallback(messages);
       }
@@ -1157,11 +1203,188 @@ export function createAgentLoop({
     }
   }
 
+  async function runChatGuardAgent({
+    appName = "",
+    packageName = "",
+    targetChat = "",
+    uin = "",
+    incomingText = "",
+    persona = "",
+    goal = "",
+    historyLines = [],
+    maxRounds = 10,
+    timeoutMs = 45_000
+  } = {}) {
+    const settings = settingsStore.loadRaw();
+    const secrets = authStore.getSecrets();
+    const targets = resolveModelTargets(settings, secrets);
+    if (targets.length === 0) {
+      return { sent: false, replyText: "", note: "未配置主模型接口" };
+    }
+    if (!bridgeClient || typeof bridgeClient.call !== "function") {
+      return { sent: false, replyText: "", note: "bridge_client_unavailable" };
+    }
+
+    const allowedTools = new Set([
+      "jarvis_accessibility_inspect",
+      "jarvis_ocr_read",
+      "jarvis_accessibility_click",
+      "jarvis_accessibility_input",
+      "jarvis_accessibility_perform",
+      "jarvis_accessibility_swipe",
+      "jarvis_accessibility_global",
+      "jarvis_app_launch"
+    ]);
+    const tools = bridgeClient.getToolDefinitions().filter((t) => allowedTools.has(t?.function?.name));
+    const roleplayPersona = String(persona || "").trim();
+    const historyBlock = Array.isArray(historyLines) && historyLines.length > 0
+      ? historyLines.slice(-10).join("\n")
+      : "（暂无更多历史记录）";
+
+    const systemPrompt = [
+      `你是手机端的自主界面操作 AI，需要亲自通过工具查看屏幕、找到并进入聊天会话、生成符合人设的回复、输入到底部聊天输入框并点击「发送」按钮。`,
+      `目标应用：${appName || packageName}（包名：${packageName || "未知"}）`,
+      `目标联系人/群聊：${targetChat || "未知"}${uin ? `（QQ/ID：${uin}）` : ""}`,
+      roleplayPersona
+        ? `【必须100%贴合的扮演人设】：${roleplayPersona}（已放行「喵/主人/人家」等人设用语；严禁出现“作为AI/人工智能/语言模型”等穿帮词）`
+        : "【回复风格】：自然简短、像真人好友随手打字（1~2句），严禁暴露 AI 身份。",
+      goal ? `【附加目标】：${goal}` : "",
+      "严格操作步骤：",
+      "1) 第一步立刻调用 `jarvis_accessibility_inspect` 查看当前屏幕节点树；",
+      `2) 如果当前前台包名不是 \`${packageName}\`，调用 \`jarvis_app_launch\` 打开它并重新 \`jarvis_accessibility_inspect\`；`,
+      `3) 如果当前停留在消息列表页（顶部有“搜索”框、没有底部聊天输入框），请点击包含「${targetChat}」的会话行进入聊天页，再调用 \`jarvis_accessibility_inspect\` 确认；`,
+      "4) 结合屏幕中可见的聊天内容与历史上下文，自然、连贯地回应对方最新消息（1~3句口语）；",
+      "5) 定位屏幕最底部的聊天输入框（EditText，绝对不要点或写入顶部的“搜索”框，如 QQ 的 `id/zu2`！）：调用 `jarvis_accessibility_input` 时务必传入该底部输入框真实的 `viewId`（如 `com.tencent.mobileqq:id/input`）以及 `preferBottomNonSearch: true`；若未写入成功可先 `jarvis_accessibility_click` 点击该输入框中心再输入；",
+      "6) 输入完成后，调用 `jarvis_accessibility_perform`（`action=\"click\", text=\"发送\"` 或 `viewId`）或 `jarvis_accessibility_click` 点击真正的「发送」按钮完成发送；",
+      "7) 发送成功后，立刻停止调工具，严格只输出纯 JSON：{\"sent\":true,\"replyText\":\"你实际发出去的回复内容\",\"note\":\"简短说明\"}；若实在无法完成则输出 {\"sent\":false,\"replyText\":\"\",\"note\":\"原因\"}。"
+    ].filter(Boolean).join("\n");
+
+    const userPrompt = [
+      `历史上下文参考：\n${historyBlock}`,
+      `对方最新发来消息：\n${String(incomingText || "").trim()}`,
+      "请现在亲自识别屏幕并完成回复发送。"
+    ].join("\n\n");
+
+    const loopMessages = [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt }
+    ];
+
+    const signal = AbortSignal.timeout(Math.max(10_000, Number(timeoutMs) || 45_000));
+    const trace = [];
+    let lastContent = "";
+    let lastThinking = "";
+    let lastInputText = "";
+    let clickedSend = false;
+
+    const parseResultJson = (text) => {
+      const raw = String(text || "").trim();
+      const s = raw.indexOf("{");
+      const e = raw.lastIndexOf("}");
+      if (s >= 0 && e > s) {
+        try {
+          const obj = JSON.parse(raw.slice(s, e + 1));
+          if (obj && typeof obj.sent === "boolean") {
+            return {
+              sent: obj.sent,
+              replyText: String(obj.replyText || "").trim(),
+              note: String(obj.note || "").trim()
+            };
+          }
+        } catch {}
+      }
+      return null;
+    };
+
+    try {
+      for (let round = 0; round < maxRounds; round++) {
+        if (signal.aborted) break;
+        const out = await runWithModelFallback(targets, loopMessages, tools, signal, {});
+        lastContent = String(out?.content || "");
+        lastThinking = String(out?.thinking || lastThinking || "");
+        let calls = Array.isArray(out?.toolCalls) ? out.toolCalls : [];
+        if (calls.length === 0 && /<tool_call>/i.test(lastContent)) {
+          calls = extractInlineToolCalls(lastContent);
+        }
+        if (calls.length === 0) {
+          const parsed = parseResultJson(lastContent) || parseResultJson(lastThinking);
+          if (parsed) {
+            return {
+              ...parsed,
+              replyText: parsed.replyText || lastInputText,
+              trace
+            };
+          }
+          break;
+        }
+
+        loopMessages.push({
+          role: "assistant",
+          content: stripToolCallMarkup(lastContent),
+          tool_calls: calls
+        });
+
+        for (const tc of calls) {
+          if (signal.aborted) break;
+          const toolName = tc.function?.name || "";
+          let parsedArgs = {};
+          try {
+            parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+          } catch {}
+          let result;
+          if (!allowedTools.has(toolName) || !HARDWARE_TOOL_MAP[toolName]) {
+            result = { ok: false, error: `tool_not_allowed_in_chat_guard_agent: ${toolName}` };
+          } else {
+            const cap = HARDWARE_TOOL_MAP[toolName].capability;
+            try {
+              result = await bridgeClient.call(cap, parsedArgs, { timeoutMs: 12_000 });
+            } catch (err) {
+              result = { ok: false, error: err?.message || "bridge_call_failed" };
+            }
+          }
+          if (toolName === "jarvis_accessibility_input" && result?.ok !== false && parsedArgs?.text) {
+            lastInputText = String(parsedArgs.text).trim();
+          }
+          if (
+            (toolName === "jarvis_accessibility_perform" && /发送|send/i.test(`${parsedArgs?.text || ""} ${parsedArgs?.desc || ""} ${parsedArgs?.viewId || ""}`) && result?.ok !== false) ||
+            (toolName === "jarvis_accessibility_click" && lastInputText && result?.ok !== false)
+          ) {
+            clickedSend = true;
+          }
+          trace.push({ name: toolName, args: parsedArgs, ok: result?.ok !== false });
+          loopMessages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            content: JSON.stringify(result)
+          });
+        }
+      }
+      const fallbackParsed = parseResultJson(lastContent) || parseResultJson(lastThinking);
+      if (fallbackParsed) {
+        return { ...fallbackParsed, replyText: fallbackParsed.replyText || lastInputText, trace };
+      }
+      return {
+        sent: Boolean(lastInputText && clickedSend),
+        replyText: lastInputText,
+        note: lastInputText && clickedSend ? "模型已完成输入并点击发送" : "模型未完成发送确认",
+        trace
+      };
+    } catch (err) {
+      return {
+        sent: Boolean(lastInputText && clickedSend),
+        replyText: lastInputText,
+        note: err?.message || "chat_guard_agent_error",
+        trace
+      };
+    }
+  }
+
   return {
     startRun,
     abortRun,
     compactSession,
     decideTakeover,
+    runChatGuardAgent,
     executeLocalTool,
     isRunning: (sessionId) => activeRuns.has(sessionId),
     activeRunCount: () => activeRuns.size

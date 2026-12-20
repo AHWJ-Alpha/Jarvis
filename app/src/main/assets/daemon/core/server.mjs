@@ -789,7 +789,94 @@ export function createDaemonServer(options = {}) {
       if (method === "PUT" && pathname === "/api/settings") {
         const body = await readJsonBody(req);
         const updated = settingsStore.updateSettings(body);
+        const gatewaySyncKeys = [
+          "modelBaseUrl",
+          "modelName",
+          "modelApiKey",
+          "deepThinkingEnabled",
+          "deepThinkingModel",
+          "visionBaseUrl",
+          "visionModel",
+          "visionApiKey",
+          "engine"
+        ];
+        const touchedGateway = gatewaySyncKeys.some((k) =>
+          Object.prototype.hasOwnProperty.call(body || {}, k)
+        );
+        if (touchedGateway && bridgeClient && typeof bridgeClient.call === "function") {
+          bridgeClient
+            .call("gateway.sync", { ensureRunning: updated.engine === "openclaw" }, { timeoutMs: 30_000 })
+            .catch(() => {});
+        }
         sendJson(res, 200, { ok: true, settings: updated });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/models/discover") {
+        const body = await readJsonBody(req);
+        const curSettings = settingsStore.loadRaw();
+        const secrets = authStore.getSecrets();
+        let baseUrl = String(body.baseUrl || curSettings.modelBaseUrl || "").trim()
+          .replace(/\/+$/, "")
+          .replace(/\/chat\/completions$/i, "")
+          .replace(/\/+$/, "");
+        const apiKey = String(body.apiKey || secrets.modelApiKey || "").trim();
+        if (!baseUrl) {
+          sendJson(res, 400, { ok: false, error: "请先填写接口地址 (Base URL)" });
+          return;
+        }
+        const candidateEndpoints = [`${baseUrl}/models`];
+        if (!/\/v\d+$/i.test(baseUrl)) {
+          candidateEndpoints.push(`${baseUrl}/v1/models`);
+        }
+        const headers = { Accept: "application/json" };
+        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+        let lastErr = "";
+        for (const endpoint of candidateEndpoints) {
+          try {
+            const resp = await fetch(endpoint, {
+              method: "GET",
+              headers,
+              signal: AbortSignal.timeout(10_000)
+            });
+            if (resp.status === 404 && candidateEndpoints.length > 1 && endpoint === candidateEndpoints[0]) {
+              lastErr = `HTTP 404 (${endpoint})`;
+              continue;
+            }
+            if (!resp.ok) {
+              const txt = await resp.text().catch(() => "");
+              lastErr = `接口返回 HTTP ${resp.status}${txt ? `：${txt.slice(0, 120)}` : ""}`;
+              break;
+            }
+            const json = await resp.json();
+            const rawList = Array.isArray(json)
+              ? json
+              : Array.isArray(json?.data)
+                ? json.data
+                : Array.isArray(json?.models)
+                  ? json.models
+                  : [];
+            const seen = new Set();
+            const models = [];
+            for (const item of rawList) {
+              const id = String(typeof item === "string" ? item : (item?.id || item?.name || "")).trim();
+              if (!id || seen.has(id)) continue;
+              seen.add(id);
+              models.push({
+                id,
+                ownedBy: typeof item === "object" && item ? String(item.owned_by || item.ownedBy || item.provider || "") : ""
+              });
+            }
+            models.sort((a, b) => a.id.localeCompare(b.id));
+            sendJson(res, 200, { ok: true, endpoint, models });
+            return;
+          } catch (err) {
+            lastErr = err?.name === "TimeoutError"
+              ? "请求超时（10s），请检查接口地址与网络"
+              : `连接失败：${err?.message || "unknown_error"}`;
+          }
+        }
+        sendJson(res, 502, { ok: false, error: lastErr || "未能获取到可用模型列表" });
         return;
       }
 
@@ -909,6 +996,28 @@ export function createDaemonServer(options = {}) {
           imageOcrText: body.imageOcrText || ""
         });
         sendJson(res, 200, { ok: true, decision });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/internal/chat-guard-act") {
+        if (authCtx.kind === "remote_bearer") {
+          sendJson(res, 403, { ok: false, error: "local_auth_required" });
+          return;
+        }
+        const body = await readJsonBody(req, 2 * 1024 * 1024);
+        const result = await agentLoop.runChatGuardAgent({
+          appName: body.appName || "",
+          packageName: body.packageName || "",
+          targetChat: body.targetChat || "",
+          uin: body.uin || "",
+          incomingText: body.incomingText || "",
+          persona: body.persona || "",
+          goal: body.goal || "",
+          historyLines: Array.isArray(body.historyLines) ? body.historyLines : [],
+          maxRounds: Number(body.maxRounds) || 10,
+          timeoutMs: Number(body.timeoutMs) || 45_000
+        });
+        sendJson(res, 200, { ok: true, ...result });
         return;
       }
 
