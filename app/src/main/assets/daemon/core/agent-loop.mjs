@@ -34,13 +34,19 @@ export function resolveModelTargets(settings, secrets, modelOverride = null) {
     pushCandidate(base, primaryModel, key, settings.activeModelProfileId || "");
   }
 
-  // Cross-provider fallback model profiles (each carries its own baseUrl + apiKey)
+  // Cross-provider fallback model profiles in exact user-configured fallbackProfileIds order
   const profiles = Array.isArray(settings.modelProfiles) ? settings.modelProfiles : [];
+  const profileById = new Map(profiles.map((p) => [p.id, p]));
   const profileKeys = secrets?.profileApiKeys && typeof secrets.profileApiKeys === "object"
     ? secrets.profileApiKeys
     : {};
-  for (const p of profiles) {
-    if (!p || !p.isFallback || !p.baseUrl || !p.model) continue;
+  const orderedFallbackIds = Array.isArray(settings.fallbackProfileIds) && settings.fallbackProfileIds.length > 0
+    ? settings.fallbackProfileIds
+    : profiles.filter((p) => p && p.isFallback).map((p) => p.id);
+
+  for (const pid of orderedFallbackIds) {
+    const p = profileById.get(pid);
+    if (!p || !p.baseUrl || !p.model) continue;
     const pKey = String(profileKeys[p.id] || "").trim() || (p.baseUrl === base ? key : "");
     pushCandidate(p.baseUrl, p.model, pKey, p.id);
   }

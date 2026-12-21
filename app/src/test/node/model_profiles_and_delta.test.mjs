@@ -65,9 +65,29 @@ test("multi-provider model profiles store isolated API keys, switch primary, and
     assert.equal(targets2[1].model, "deepseek-chat");
     assert.equal(targets2[1].apiKey, "sk-deepseek-primary-111111");
 
-    // Delete p1 cleans up its secret key
+    // Add a 3rd provider profile and explicitly reorder fallbackPriority: [p3, p1]
+    const p3 = settingsStore.upsertModelProfile({
+      name: "备选 Kimi",
+      provider: "Kimi",
+      baseUrl: "https://api.moonshot.cn/v1",
+      model: "moonshot-v1-8k",
+      apiKey: "sk-kimi-fallback-333333",
+      isFallback: false
+    });
+    const reordered = settingsStore.setFallbackOrder([p3.profile.id, p1.profile.id]);
+    assert.deepEqual(reordered.fallbackProfileIds, [p3.profile.id, p1.profile.id]);
+    const targetsOrdered = resolveModelTargets(settingsStore.loadRaw(), authStore.getSecrets());
+    assert.equal(targetsOrdered.length, 3);
+    assert.equal(targetsOrdered[0].model, "Qwen/Qwen2.5-72B-Instruct");
+    assert.equal(targetsOrdered[1].model, "moonshot-v1-8k");
+    assert.equal(targetsOrdered[1].apiKey, "sk-kimi-fallback-333333");
+    assert.equal(targetsOrdered[2].model, "deepseek-chat");
+    assert.equal(targetsOrdered[2].apiKey, "sk-deepseek-primary-111111");
+
+    // Delete p1 cleans up its secret key and removes it from fallbackProfileIds
     assert.equal(settingsStore.deleteModelProfile(p1.profile.id), true);
     assert.equal(authStore.getProfileApiKey(p1.profile.id), "");
+    assert.deepEqual(settingsStore.loadRaw().fallbackProfileIds, [p3.profile.id]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -118,6 +138,14 @@ test("HTTP /api/model-profiles CRUD, activate, and fallback toggle work end-to-e
     }).then((r) => r.json());
     assert.equal(act.ok, true);
     assert.equal(act.settings.modelName, "anthropic/claude-3.5-sonnet");
+
+    const orderRes = await fetch(`${base}/api/model-profiles/fallback-order`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ profileIds: [c2.profile.id, c1.profile.id] })
+    }).then((r) => r.json());
+    assert.equal(orderRes.ok, true);
+    assert.deepEqual(orderRes.fallbackProfileIds, [c2.profile.id, c1.profile.id]);
 
     const fbOff = await fetch(`${base}/api/model-profiles/${encodeURIComponent(c2.profile.id)}/fallback`, {
       method: "POST",

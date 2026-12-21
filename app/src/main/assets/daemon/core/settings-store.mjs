@@ -11,6 +11,7 @@ const DEFAULT_SETTINGS = {
   modelChain: "",
   activeModelProfileId: "",
   modelProfiles: [],
+  fallbackProfileIds: [],
   deepThinkingEnabled: false,
   reasoningEffort: "off",
   deepThinkingModel: "",
@@ -55,15 +56,28 @@ export function createSettingsStore(dataDir, authStore) {
     merged.modelProfiles = Array.isArray(merged.modelProfiles)
       ? merged.modelProfiles.filter((p) => p && typeof p === "object" && p.id)
       : [];
+    const validIds = new Set(merged.modelProfiles.map((p) => p.id));
+    if (Array.isArray(raw?.fallbackProfileIds)) {
+      const seen = new Set();
+      merged.fallbackProfileIds = raw.fallbackProfileIds
+        .map((id) => String(id || "").trim())
+        .filter((id) => id && validIds.has(id) && !seen.has(id) && (seen.add(id), true));
+    } else {
+      merged.fallbackProfileIds = merged.modelProfiles
+        .filter((p) => Boolean(p.isFallback))
+        .map((p) => p.id);
+    }
     return merged;
   }
 
-  function decorateProfile(p, activeId) {
+  function decorateProfile(p, activeId, fallbackOrderIds = []) {
     const key = typeof authStore.getProfileApiKey === "function" ? authStore.getProfileApiKey(p.id) : "";
+    const fbIdx = fallbackOrderIds.indexOf(p.id);
     return {
       ...p,
       isActive: Boolean(activeId && p.id === activeId),
-      isFallback: Boolean(p.isFallback),
+      isFallback: fbIdx >= 0,
+      fallbackOrder: fbIdx >= 0 ? fbIdx + 1 : 0,
       hasApiKey: Boolean(key),
       maskedApiKey: maskSecret(key)
     };
@@ -71,14 +85,14 @@ export function createSettingsStore(dataDir, authStore) {
 
   function listModelProfiles() {
     const cfg = loadRaw();
-    return cfg.modelProfiles.map((p) => decorateProfile(p, cfg.activeModelProfileId));
+    return cfg.modelProfiles.map((p) => decorateProfile(p, cfg.activeModelProfileId, cfg.fallbackProfileIds));
   }
 
   function getSettings() {
     const cfg = loadRaw();
     return {
       ...cfg,
-      modelProfiles: cfg.modelProfiles.map((p) => decorateProfile(p, cfg.activeModelProfileId)),
+      modelProfiles: cfg.modelProfiles.map((p) => decorateProfile(p, cfg.activeModelProfileId, cfg.fallbackProfileIds)),
       ...authStore.getMaskedSecrets()
     };
   }
@@ -113,8 +127,8 @@ export function createSettingsStore(dataDir, authStore) {
       } else if (k === "ttsPitch") {
         const num = Math.round(Number(v));
         next.ttsPitch = Number.isFinite(num) ? Math.max(-20, Math.min(20, num)) : current.ttsPitch;
-      } else if (k === "modelProfiles") {
-        // Managed through dedicated profile methods to keep secrets isolated
+      } else if (k === "modelProfiles" || k === "fallbackProfileIds") {
+        // Managed through dedicated profile methods to keep secrets & ordering consistent
         continue;
       } else if (typeof DEFAULT_SETTINGS[k] === "boolean") {
         next[k] = Boolean(v);
@@ -197,9 +211,18 @@ export function createSettingsStore(dataDir, authStore) {
       if (effectiveKey) authStore.setSecrets({ modelApiKey: effectiveKey });
     }
 
+    if (isFallback !== undefined) {
+      const idxInFb = cfg.fallbackProfileIds.indexOf(targetId);
+      if (isFallback && idxInFb < 0) {
+        cfg.fallbackProfileIds.push(targetId);
+      } else if (!isFallback && idxInFb >= 0) {
+        cfg.fallbackProfileIds.splice(idxInFb, 1);
+      }
+    }
+
     writeJsonAtomic(settingsFile, cfg);
     return {
-      profile: decorateProfile(cfg.modelProfiles.find((p) => p.id === targetId), cfg.activeModelProfileId),
+      profile: decorateProfile(cfg.modelProfiles.find((p) => p.id === targetId), cfg.activeModelProfileId, cfg.fallbackProfileIds),
       settings: getSettings()
     };
   }
@@ -215,7 +238,7 @@ export function createSettingsStore(dataDir, authStore) {
     if (key) authStore.setSecrets({ modelApiKey: key });
     writeJsonAtomic(settingsFile, cfg);
     return {
-      profile: decorateProfile(target, cfg.activeModelProfileId),
+      profile: decorateProfile(target, cfg.activeModelProfileId, cfg.fallbackProfileIds),
       settings: getSettings()
     };
   }
@@ -224,11 +247,41 @@ export function createSettingsStore(dataDir, authStore) {
     const cfg = loadRaw();
     const target = cfg.modelProfiles.find((p) => p.id === profileId);
     if (!target) return null;
-    target.isFallback = Boolean(isFallback);
+    const flag = Boolean(isFallback);
+    target.isFallback = flag;
     target.updatedAt = Date.now();
+    const idx = cfg.fallbackProfileIds.indexOf(profileId);
+    if (flag && idx < 0) {
+      cfg.fallbackProfileIds.push(profileId);
+    } else if (!flag && idx >= 0) {
+      cfg.fallbackProfileIds.splice(idx, 1);
+    }
     writeJsonAtomic(settingsFile, cfg);
     return {
-      profile: decorateProfile(target, cfg.activeModelProfileId),
+      profile: decorateProfile(target, cfg.activeModelProfileId, cfg.fallbackProfileIds),
+      settings: getSettings()
+    };
+  }
+
+  function setFallbackOrder(profileIds = []) {
+    const cfg = loadRaw();
+    const validIds = new Set(cfg.modelProfiles.map((p) => p.id));
+    const seen = new Set();
+    const ordered = [];
+    for (const rawId of Array.isArray(profileIds) ? profileIds : []) {
+      const id = String(rawId || "").trim();
+      if (id && validIds.has(id) && !seen.has(id)) {
+        seen.add(id);
+        ordered.push(id);
+      }
+    }
+    cfg.fallbackProfileIds = ordered;
+    for (const p of cfg.modelProfiles) {
+      p.isFallback = seen.has(p.id);
+    }
+    writeJsonAtomic(settingsFile, cfg);
+    return {
+      fallbackProfileIds: ordered,
       settings: getSettings()
     };
   }
@@ -238,6 +291,7 @@ export function createSettingsStore(dataDir, authStore) {
     const idx = cfg.modelProfiles.findIndex((p) => p.id === profileId);
     if (idx < 0) return false;
     cfg.modelProfiles.splice(idx, 1);
+    cfg.fallbackProfileIds = cfg.fallbackProfileIds.filter((id) => id !== profileId);
     if (cfg.activeModelProfileId === profileId) {
       cfg.activeModelProfileId = cfg.modelProfiles[0]?.id || "";
     }
@@ -254,6 +308,7 @@ export function createSettingsStore(dataDir, authStore) {
     upsertModelProfile,
     activateModelProfile,
     toggleFallbackModelProfile,
+    setFallbackOrder,
     deleteModelProfile
   };
 }

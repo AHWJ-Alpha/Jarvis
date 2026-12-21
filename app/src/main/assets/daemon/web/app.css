@@ -1914,6 +1914,72 @@ details.inline-fold {
   border-color: var(--accent);
 }
 
+/* 备选模型调用顺序（可拖动排序） */
+.fallback-order-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--tile-radius);
+  background: var(--bg-soft);
+  border: 1px solid var(--border-subtle);
+}
+
+.fallback-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fallback-order-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: var(--glass-bg);
+  border: 1px solid var(--border-subtle);
+  transition:
+    transform var(--motion-fast) var(--motion-spring),
+    border-color var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease,
+    opacity var(--motion-fast) ease;
+}
+
+.fallback-order-item.dragging {
+  opacity: 0.72;
+  transform: scale(0.98);
+  border-color: var(--accent);
+  box-shadow: 0 6px 18px rgba(var(--accent-rgb), 0.22);
+}
+
+.fallback-order-item.drag-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-weight: 700;
+  letter-spacing: -1px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
 @media (min-width: 640px) and (orientation: landscape), (min-width: 840px) {
   .chat-header-wrap {
     left: 12px;

@@ -36,8 +36,61 @@ export function SystemView({ state }) {
   const [profileFallback, setProfileFallback] = useState(false);
   const [editingProfileId, setEditingProfileId] = useState("");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [addFallbackPickId, setAddFallbackPickId] = useState("");
+  const [dragFbState, setDragFbState] = useState({ draggingIdx: -1, overIdx: -1 });
 
   const modelProfiles = Array.isArray(settings.modelProfiles) ? settings.modelProfiles : [];
+  const profileById = new Map(modelProfiles.map((p) => [p.id, p]));
+  const fallbackIds = Array.isArray(settings.fallbackProfileIds)
+    ? settings.fallbackProfileIds.filter((id) => profileById.has(id))
+    : modelProfiles.filter((p) => p.isFallback).map((p) => p.id);
+  const orderedFallbackProfiles = fallbackIds.map((id) => profileById.get(id)).filter(Boolean);
+  const availableToAddFallback = modelProfiles.filter((p) => !fallbackIds.includes(p.id));
+
+  async function saveFallbackOrder(nextIds, toastMsg = "") {
+    await apiFetch("/api/model-profiles/fallback-order", {
+      method: "PUT",
+      body: { profileIds: nextIds }
+    });
+    await refreshSystemAndSettings();
+    if (toastMsg) showToast(toastMsg);
+  }
+
+  function moveFallbackItem(fromIdx, toIdx) {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= fallbackIds.length || toIdx >= fallbackIds.length) return;
+    const next = fallbackIds.slice();
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    saveFallbackOrder(next, "已更新备选模型调用顺序").catch(() => {});
+  }
+
+  function onFallbackHandlePointerDown(e, idx) {
+    if (e.button && e.button !== 0) return;
+    e.stopPropagation();
+    try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch {}
+    setDragFbState({ draggingIdx: idx, overIdx: idx });
+  }
+
+  function onFallbackHandlePointerMove(e) {
+    if (dragFbState.draggingIdx < 0) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".fallback-order-item");
+    if (!el) return;
+    const nextOver = Number(el.getAttribute("data-fb-idx"));
+    if (Number.isInteger(nextOver) && nextOver >= 0 && nextOver < fallbackIds.length && nextOver !== dragFbState.overIdx) {
+      try { window.JarvisNative?.haptic?.("tick"); } catch {}
+      setDragFbState((prev) => ({ ...prev, overIdx: nextOver }));
+    }
+  }
+
+  function onFallbackHandlePointerEnd(e) {
+    if (dragFbState.draggingIdx < 0) return;
+    try { e.currentTarget.releasePointerCapture?.(e.pointerId); } catch {}
+    const { draggingIdx, overIdx } = dragFbState;
+    setDragFbState({ draggingIdx: -1, overIdx: -1 });
+    if (overIdx >= 0 && overIdx !== draggingIdx) {
+      moveFallbackItem(draggingIdx, overIdx);
+    }
+  }
 
   const PROVIDER_PRESETS = [
     { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1" },
@@ -591,7 +644,7 @@ export function SystemView({ state }) {
                     <strong style="font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.name || p.model}</strong>
                     <div class="row" style="gap:4px;">
                       ${p.isActive ? html`<span class="chip green">主用</span>` : null}
-                      ${p.isFallback ? html`<span class="chip accent">备选</span>` : null}
+                      ${p.isFallback ? html`<span class="chip accent">备选 #${p.fallbackOrder || ""}</span>` : null}
                     </div>
                   </div>
                   <div class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
@@ -602,7 +655,7 @@ export function SystemView({ state }) {
                       <button type="button" class="btn sm primary" onClick=${() => onActivateProfile(p).catch(() => {})}>切换主用</button>
                     ` : null}
                     <button type="button" class="btn sm ${p.isFallback ? "primary" : ""}" onClick=${() => onToggleProfileFallback(p).catch(() => {})}>
-                      ${p.isFallback ? "取消备选" : "设为备选"}
+                      ${p.isFallback ? "移出备选" : "加入备选"}
                     </button>
                     <button type="button" class="btn sm" onClick=${() => {
                       setEditingProfileId(p.id);
@@ -618,6 +671,77 @@ export function SystemView({ state }) {
               `)}
             </div>
           ` : null}
+
+          <div class="fallback-order-box">
+            <div class="row" style="justify-content:space-between;align-items:center;">
+              <strong style="font-size:13px;">备选模型调用顺序（主模型异常时按序切换）</strong>
+              <span class="chip">${orderedFallbackProfiles.length} 个</span>
+            </div>
+            ${orderedFallbackProfiles.length === 0 ? html`
+              <div class="muted" style="font-size:12px;">
+                尚未添加备选模型。从下方选择已保存的模型档案加入，按住左侧「⋮⋮」可拖动调整先后顺序。
+              </div>
+            ` : html`
+              <div class="fallback-order-list">
+                ${orderedFallbackProfiles.map((fp, idx) => html`
+                  <div
+                    key=${fp.id}
+                    data-fb-idx=${idx}
+                    class="fallback-order-item ${dragFbState.draggingIdx === idx ? "dragging" : ""} ${dragFbState.overIdx === idx && dragFbState.draggingIdx >= 0 && dragFbState.draggingIdx !== idx ? "drag-over" : ""}"
+                  >
+                    <span
+                      class="drag-handle"
+                      title="按住拖动调整顺序"
+                      onPointerDown=${(e) => onFallbackHandlePointerDown(e, idx)}
+                      onPointerMove=${onFallbackHandlePointerMove}
+                      onPointerUp=${onFallbackHandlePointerEnd}
+                      onPointerCancel=${onFallbackHandlePointerEnd}
+                    >⋮⋮</span>
+                    <span class="chip accent" style="padding:2px 7px;">#${idx + 1}</span>
+                    <div style="flex:1;min-width:0;">
+                      <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${fp.name || fp.model}</div>
+                      <div class="muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${fp.provider || "接口"} · ${fp.model}</div>
+                    </div>
+                    <div class="row" style="gap:4px;flex-shrink:0;">
+                      <button type="button" class="btn sm icon-pill" disabled=${idx === 0} title="上移" onClick=${() => moveFallbackItem(idx, idx - 1)}>↑</button>
+                      <button type="button" class="btn sm icon-pill" disabled=${idx === orderedFallbackProfiles.length - 1} title="下移" onClick=${() => moveFallbackItem(idx, idx + 1)}>↓</button>
+                      <button type="button" class="btn sm icon-pill danger" title="移出备选顺序" onClick=${() => {
+                        saveFallbackOrder(fallbackIds.filter((id) => id !== fp.id), `已移出备选：${fp.name || fp.model}`).catch(() => {});
+                      }}>✕</button>
+                    </div>
+                  </div>
+                `)}
+              </div>
+            `}
+            ${availableToAddFallback.length > 0 ? html`
+              <div class="row" style="gap:6px;flex-wrap:nowrap;">
+                <select
+                  class="select"
+                  style="flex:1;min-width:0;"
+                  value=${addFallbackPickId}
+                  onChange=${(e) => setAddFallbackPickId(e.target.value)}
+                >
+                  <option value="">选择已保存的模型档案加入备选顺序…</option>
+                  ${availableToAddFallback.map((p) => html`
+                    <option key=${p.id} value=${p.id}>${p.name || p.model} (${p.provider || "接口"} · ${p.model})</option>
+                  `)}
+                </select>
+                <button
+                  type="button"
+                  class="btn sm primary"
+                  style="white-space:nowrap;"
+                  disabled=${!addFallbackPickId}
+                  onClick=${() => {
+                    if (!addFallbackPickId) return;
+                    const picked = profileById.get(addFallbackPickId);
+                    saveFallbackOrder([...fallbackIds, addFallbackPickId], `已加入备选 #${fallbackIds.length + 1}：${picked?.name || picked?.model || ""}`)
+                      .then(() => setAddFallbackPickId(""))
+                      .catch(() => {});
+                  }}
+                >+ 添加</button>
+              </div>
+            ` : null}
+          </div>
 
           <div class="row" style="gap:6px;flex-wrap:wrap;">
             ${PROVIDER_PRESETS.map((pr) => html`
@@ -1109,7 +1233,7 @@ export function SystemView({ state }) {
           </div>
         </details>
 
-        <details class="fold-card" open=${learnedSkills.some((s) => s.status === "pending")}>
+        <details class="card settings-fold" open=${learnedSkills.some((s) => s.status === "pending")}>
           <summary>
             自动技能学习（${learnedSkills.length} 条${learnedSkills.some((s) => s.status === "pending") ? ` · ${learnedSkills.filter((s) => s.status === "pending").length} 待确认` : ""}）
           </summary>

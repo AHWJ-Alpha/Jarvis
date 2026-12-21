@@ -1054,6 +1054,13 @@ export function createDaemonServer(options = {}) {
         return;
       }
 
+      if (method === "PUT" && pathname === "/api/model-profiles/fallback-order") {
+        const body = await readJsonBody(req);
+        const result = settingsStore.setFallbackOrder(body.profileIds || []);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
       if (method === "POST" && pathname === "/api/model-profiles") {
         const body = await readJsonBody(req);
         const result = settingsStore.upsertModelProfile(body);
