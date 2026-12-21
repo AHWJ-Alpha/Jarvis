@@ -329,6 +329,7 @@ export function createDaemonServer(options = {}) {
           return;
         }
         const ext = path.extname(filePath).toLowerCase();
+        const isFont = ext === ".ttf" || ext === ".otf" || ext === ".woff2" || ext === ".woff";
         const mime = ext === ".css"
           ? "text/css; charset=utf-8"
           : (ext === ".mjs" || ext === ".js"
@@ -341,12 +342,20 @@ export function createDaemonServer(options = {}) {
                           ? "image/webp"
                           : ((ext === ".jpg" || ext === ".jpeg")
                               ? "image/jpeg"
-                              : (ext === ".png" ? "image/png" : "application/octet-stream"))))));
+                              : (ext === ".png"
+                                  ? "image/png"
+                                  : (ext === ".ttf"
+                                      ? "font/ttf"
+                                      : (ext === ".otf"
+                                          ? "font/otf"
+                                          : (ext === ".woff2"
+                                              ? "font/woff2"
+                                              : (ext === ".woff" ? "font/woff" : "application/octet-stream"))))))))));
         const data = fs.readFileSync(filePath);
         res.writeHead(200, {
           "Content-Type": mime,
           "Content-Length": data.length,
-          "Cache-Control": "no-cache"
+          "Cache-Control": isFont ? "public, max-age=31536000, immutable" : "no-cache"
         });
         res.end(data);
         return;

@@ -14,7 +14,8 @@ data class FloatingAssistantSnapshot(
     val result: String = "",
     val returnPackage: String? = null,
     val showReturnChoice: Boolean = false,
-    val hadAccessibilityOperation: Boolean = false
+    val hadAccessibilityOperation: Boolean = false,
+    val accessibilityActive: Boolean = false
 )
 
 /** In-process progress/events shared by the task coordinator, device bridge and overlay. */
@@ -77,20 +78,44 @@ object FloatingAssistantController {
         pendingVoiceOrigin = null
     }
 
+    fun isAccessibilityInterferingOperation(label: String): Boolean {
+        val norm = label.trim().lowercase()
+        if (norm.isEmpty()) return false
+        return norm.startsWith("accessibility.") ||
+            norm == "phone.action" ||
+            norm == "app.launch" ||
+            norm == "ocr.read" ||
+            norm == "butler.hub" ||
+            norm.startsWith("screen.") ||
+            norm == "openclaw_action" ||
+            norm.startsWith("jarvis_phone_") ||
+            norm.startsWith("jarvis_app_") ||
+            norm.startsWith("jarvis_screen_") ||
+            norm.startsWith("jarvis_ocr_")
+    }
+
     fun operationStarted(label: String) {
         val old = snapshot
-        if (!old.busy) return
-        val accessibilityOperation = label.startsWith("accessibility.") || label == "app.launch"
-        publish(old.copy(operation = label, result = "", hadAccessibilityOperation = old.hadAccessibilityOperation || accessibilityOperation))
+        val a11yOp = isAccessibilityInterferingOperation(label)
+        if (!old.busy && !a11yOp) return
+        publish(
+            old.copy(
+                operation = label,
+                result = if (old.busy) "" else old.result,
+                hadAccessibilityOperation = old.hadAccessibilityOperation || a11yOp,
+                accessibilityActive = old.accessibilityActive || a11yOp
+            )
+        )
     }
 
     fun operationFinished(success: Boolean) {
         val old = snapshot
-        if (!old.busy) return
+        if (!old.busy && !old.accessibilityActive) return
         publish(old.copy(
             operation = "",
-            attemptedOperations = old.attemptedOperations + 1,
-            completedOperations = old.completedOperations + if (success) 1 else 0
+            attemptedOperations = if (old.busy) old.attemptedOperations + 1 else old.attemptedOperations,
+            completedOperations = if (old.busy) old.completedOperations + if (success) 1 else 0 else old.completedOperations,
+            accessibilityActive = false
         ))
     }
 
@@ -99,6 +124,7 @@ object FloatingAssistantController {
         publish(old.copy(
             operation = "",
             busy = false,
+            accessibilityActive = false,
             result = result.take(220),
             showReturnChoice = !suppressReturnChoice && old.hadAccessibilityOperation && old.returnPackage != null
         ))

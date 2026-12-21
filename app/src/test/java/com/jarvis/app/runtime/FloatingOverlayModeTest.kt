@@ -70,4 +70,27 @@ class FloatingOverlayModeTest {
             )
         )
     }
+
+    @Test
+    fun accessibilityOperationsTriggerAutoMinimizeEvenWhenCoordinatorNotBusy() {
+        assertTrue(FloatingAssistantController.isAccessibilityInterferingOperation("accessibility.perform"))
+        assertTrue(FloatingAssistantController.isAccessibilityInterferingOperation("phone.action"))
+        assertTrue(FloatingAssistantController.isAccessibilityInterferingOperation("app.launch"))
+        assertTrue(FloatingAssistantController.isAccessibilityInterferingOperation("openclaw_action"))
+        assertTrue(FloatingAssistantController.isAccessibilityInterferingOperation("jarvis_phone_action"))
+        assertEquals(false, FloatingAssistantController.isAccessibilityInterferingOperation("device.info"))
+        assertEquals(false, FloatingAssistantController.isAccessibilityInterferingOperation("jarvis_companion_memory"))
+
+        // Simulate OpenClaw/Daemon invoking an accessibility capability without DeviceTaskCoordinator.taskStarted
+        FloatingAssistantController.taskFinished("")
+        assertEquals(false, FloatingAssistantController.snapshot.busy)
+        assertEquals(false, FloatingAssistantController.snapshot.accessibilityActive)
+
+        FloatingAssistantController.operationStarted("accessibility.perform")
+        assertTrue(FloatingAssistantController.snapshot.accessibilityActive)
+        assertTrue(FloatingAssistantController.snapshot.hadAccessibilityOperation)
+
+        FloatingAssistantController.operationFinished(true)
+        assertEquals(false, FloatingAssistantController.snapshot.accessibilityActive)
+    }
 }

@@ -97,8 +97,10 @@ class FloatingAssistantService : Service() {
     private var compactForTask = false
     private var overlayMode: OverlayMode = OverlayMode.BUBBLE
     private var bubbleEdgePeeked = false
+    private var autoMinimizedForAccessibility = false
     private var imeAvoidAnimator: ValueAnimator? = null
     private val bubbleEdgePeekRunnable = Runnable { applyBubbleEdgePeek() }
+    private val restoreTouchAfterA11yRunnable = Runnable { restoreBubbleTouchabilityAfterAccessibility() }
     private var hiddenUntil = 0L
     private var pendingVoiceText: String? = null
     private var pendingVoiceSubmit: Runnable? = null
@@ -1514,6 +1516,77 @@ class FloatingAssistantService : Service() {
         }
     }
 
+    /**
+     * 执行无障碍/屏幕操作时自动最小化悬浮窗：
+     * 1. 收起展开卡片/胶囊并关闭软键盘，避免遮挡目标 App 界面；
+     * 2. 贴边半藏 + 透传触摸（FLAG_NOT_TOUCHABLE），避免无障碍点击误触自己。
+     */
+    private fun minimizeForAccessibilityTask(operationName: String = "") {
+        val root = content as? LinearLayout ?: return
+        val window = params ?: return
+        mainHandler.removeCallbacks(restoreTouchAfterA11yRunnable)
+        mainHandler.removeCallbacks(bubbleEdgePeekRunnable)
+        autoMinimizedForAccessibility = true
+        if (expanded || compactForTask) {
+            stopFloatingSseSync()
+            hideKeyboard()
+            inputText?.clearFocus()
+        }
+        bubbleSnapAnimator?.cancel()
+        imeAvoidAnimator?.cancel()
+        root.animate().cancel()
+        root.alpha = 1f
+        root.scaleX = 1f
+        root.scaleY = 1f
+        root.translationY = 0f
+        expanded = false
+        isExpandedSheetVisible = false
+        compactForTask = false
+        overlayMode = OverlayMode.BUBBLE
+        bubbleEdgePeeked = true
+        root.visibility = View.VISIBLE
+        root.background = ColorDrawable(Color.TRANSPARENT)
+        root.clipToOutline = false
+        val bubble = root.tag as? View
+        for (index in 0 until root.childCount) {
+            root.getChildAt(index).visibility = if (root.getChildAt(index) === bubble) View.VISIBLE else View.GONE
+        }
+        val size = bubbleWindowPx()
+        window.width = size
+        window.height = size
+        window.gravity = Gravity.TOP or if (bubbleDockLeft) Gravity.START else Gravity.END
+        window.x = FloatingOverlayGeometry.computeEdgePeekX(size)
+        bubbleY = clampBubbleY(if (bubbleY >= 0) bubbleY else defaultBubbleY())
+        window.y = imeAvoidY(bubbleY)
+        window.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        window.alpha = 0.45f
+        runCatching { windowManager.updateViewLayout(root, window) }
+        android.util.Log.i("JarvisFloating", "auto-minimized for accessibility op=$operationName")
+    }
+
+    private fun scheduleRestoreAfterAccessibility(delayMs: Long = 1500L) {
+        mainHandler.removeCallbacks(restoreTouchAfterA11yRunnable)
+        mainHandler.postDelayed(restoreTouchAfterA11yRunnable, delayMs.coerceAtLeast(150L))
+    }
+
+    private fun restoreBubbleTouchabilityAfterAccessibility() {
+        if (!autoMinimizedForAccessibility) return
+        if (FloatingAssistantController.snapshot.accessibilityActive || taskRunning) return
+        autoMinimizedForAccessibility = false
+        if (overlayMode != OverlayMode.BUBBLE || expanded || compactForTask) return
+        val root = content ?: return
+        val window = params ?: return
+        bubbleEdgePeeked = false
+        window.x = dp(10)
+        window.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        window.alpha = 1f
+        runCatching { windowManager.updateViewLayout(root, window) }
+        scheduleBubbleEdgePeek()
+    }
+
     private fun styleBubble(bubble: ImageView) {
         val customBitmap = CustomArtworkStore.loadBitmap(this, CustomArtworkStore.Slot.FLOATING_AVATAR)
         if (customBitmap != null) {
@@ -2122,7 +2195,12 @@ class FloatingAssistantService : Service() {
                             onTool = { toolName ->
                                 if (mySeq == floatingRunSeq.get()) {
                                     mainHandler.post {
-                                        if (mySeq == floatingRunSeq.get()) statusText?.text = "正在执行 $toolName..."
+                                        if (mySeq == floatingRunSeq.get()) {
+                                            statusText?.text = "正在执行 $toolName..."
+                                            if (FloatingAssistantController.isAccessibilityInterferingOperation(toolName)) {
+                                                minimizeForAccessibilityTask(toolName)
+                                            }
+                                        }
                                     }
                                 }
                             },
@@ -2165,6 +2243,9 @@ class FloatingAssistantService : Service() {
                 appendHistory(false, response)
                 taskRunning = false
                 daemonRemoteRunning = false
+                if (autoMinimizedForAccessibility) {
+                    scheduleRestoreAfterAccessibility(450L)
+                }
                 updateRunControlsUi()
                 updateChatMessagesUi()
                 statusText?.text = "隐身识屏 · 可继续对话"
@@ -2225,17 +2306,16 @@ class FloatingAssistantService : Service() {
         applyBubblePosition()
         updateErrorBadge(state)
         val allowKeepOpenForOcr = state.taskLabel == "悬浮窗对话" && state.operation == "ocr.read" && !state.hadAccessibilityOperation
-        if (state.busy && !allowKeepOpenForOcr && (
-                state.hadAccessibilityOperation ||
-                state.operation.startsWith("accessibility.") ||
-                state.operation == "app.launch" ||
-                state.operation == "ocr.read" ||
-                state.operation == "butler.hub" ||
-                state.operation == "phone.action"
+        val shouldAutoMinimizeA11y = !allowKeepOpenForOcr && (
+            state.accessibilityActive ||
+                (state.busy && (state.hadAccessibilityOperation || FloatingAssistantController.isAccessibilityInterferingOperation(state.operation)))
             )
-        ) {
-            compactProgress(state)
+        if (shouldAutoMinimizeA11y) {
+            minimizeForAccessibilityTask(state.operation.ifBlank { state.taskLabel })
             return
+        }
+        if (autoMinimizedForAccessibility && !state.accessibilityActive && !state.busy && !taskRunning) {
+            scheduleRestoreAfterAccessibility(1200L)
         }
         if (state.taskLabel == "本机对话") {
             if (compactForTask || expanded) collapse()

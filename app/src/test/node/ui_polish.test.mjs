@@ -130,3 +130,16 @@ test("root viewport scroll lock and IME inset handling prevent composer/topbar d
   assert.ok(mainActivity.includes("WindowInsetsCompat.Type.ime()"), "MainActivity should handle IME insets");
   assert.ok(mainActivity.includes("root.setPadding(0, 0, 0, ime.bottom)"), "MainActivity should resize root container above keyboard");
 });
+
+test("bundled Claude-style editorial serif fonts are embedded and set as default typography", () => {
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/daemon/web/app.css"), "utf8");
+  const serverMjs = fs.readFileSync(path.resolve("app/src/main/assets/daemon/core/server.mjs"), "utf8");
+  const latinFont = path.resolve("app/src/main/assets/daemon/web/assets/fonts/JarvisSerif-Latin.ttf");
+  const scFont = path.resolve("app/src/main/assets/daemon/web/assets/fonts/JarvisSerif-SC.ttf");
+
+  assert.ok(fs.existsSync(latinFont) && fs.statSync(latinFont).size > 100_000, "bundled Newsreader Latin serif TTF must exist");
+  assert.ok(fs.existsSync(scFont) && fs.statSync(scFont).size > 1_000_000, "bundled Noto Serif SC TTF must exist");
+  assert.ok(css.includes('font-family: "JarvisSerif"') && css.includes('font-family: "JarvisSerifSC"'), "app.css must declare @font-face for bundled serif fonts");
+  assert.ok(css.includes('"JarvisSerif", "JarvisSerifSC"'), "default typography must prioritize bundled Claude-style serif stack");
+  assert.ok(serverMjs.includes('"font/ttf"'), "static server must serve .ttf with font/ttf MIME type");
+});
