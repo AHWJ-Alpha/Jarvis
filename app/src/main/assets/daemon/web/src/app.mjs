@@ -32,6 +32,8 @@ function App() {
   const [bottomDockVisible, setBottomDockVisible] = useState(true);
   const [sessionBarVisible, setSessionBarVisible] = useState(true);
   const [chatHeaderBusy, setChatHeaderBusy] = useState(false);
+  const [updateModal, setUpdateModal] = useState(null);
+  const [updateProgress, setUpdateProgress] = useState(null);
   const [dragUi, setDragUi] = useState({ dragging: false, pos: 0, previewIdx: 0 });
   const dockRef = useRef(null);
   const stageRef = useRef(null);
@@ -151,6 +153,26 @@ function App() {
     window.addEventListener("scroll", onScrollReset, { passive: true });
     window.visualViewport?.addEventListener("resize", onScrollReset);
     window.visualViewport?.addEventListener("scroll", onScrollReset);
+    const onUpdateInfo = (e) => {
+      const info = e?.detail;
+      if (!info || typeof info !== "object") return;
+      if (info.hasUpdate && info.shouldPrompt) {
+        setUpdateProgress(null);
+        setUpdateModal(info);
+      } else if (info.manualCheck) {
+        showToast(info.ok ? `当前已是最新版本 v${info.currentVersion || ""}` : `检查更新失败：${info.error || "网络异常"}`);
+      }
+    };
+    const onUpdateProgress = (e) => {
+      const d = e?.detail;
+      if (!d || typeof d !== "object") return;
+      setUpdateProgress(d);
+      if (d.stage === "error" && d.message) {
+        showToast(`更新失败：${d.message}`, 4200);
+      }
+    };
+    window.addEventListener("jarvis:update-info", onUpdateInfo);
+    window.addEventListener("jarvis:update-progress", onUpdateProgress);
     window.addEventListener("jarvis:file", onFile);
     window.addEventListener("jarvis:composer-focus", onFocus);
     window.addEventListener("jarvis:resume", onResume);
@@ -159,11 +181,18 @@ function App() {
     window.addEventListener("jarvis:tts-state", onTtsState);
     document.addEventListener("visibilitychange", onVis);
     bootstrapApp();
+    if (typeof window !== "undefined" && typeof window.JarvisNative?.checkAppUpdate === "function") {
+      setTimeout(() => {
+        try { window.JarvisNative.checkAppUpdate(false); } catch {}
+      }, 2200);
+    }
     return () => {
       unsub();
       window.removeEventListener("scroll", onScrollReset);
       window.visualViewport?.removeEventListener("resize", onScrollReset);
       window.visualViewport?.removeEventListener("scroll", onScrollReset);
+      window.removeEventListener("jarvis:update-info", onUpdateInfo);
+      window.removeEventListener("jarvis:update-progress", onUpdateProgress);
       window.removeEventListener("jarvis:file", onFile);
       window.removeEventListener("jarvis:composer-focus", onFocus);
       window.removeEventListener("jarvis:resume", onResume);
@@ -589,6 +618,84 @@ function App() {
           })}
         </nav>
       </div>
+
+      ${updateModal ? (() => {
+        const isDelta = updateModal.mode === "delta";
+        const sizeMb = updateModal.downloadSizeBytes > 0
+          ? `${(updateModal.downloadSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+          : "";
+        const fullMb = updateModal.fullApkSizeBytes > 0
+          ? `${(updateModal.fullApkSizeBytes / (1024 * 1024)).toFixed(0)} MB`
+          : "";
+        const busy = Boolean(updateProgress && updateProgress.stage !== "error");
+        const pct = Math.max(0, Math.min(100, Number(updateProgress?.progress || 0)));
+        return html`
+          <div class="update-modal-scrim" onClick=${() => {
+            if (!busy) {
+              try { window.JarvisNative?.skipUpdateForToday?.(); } catch {}
+              setUpdateModal(null);
+            }
+          }}>
+            <div class="update-modal" onClick=${(e) => e.stopPropagation()}>
+              <div class="row" style="justify-content:space-between;align-items:center;">
+                <div class="row" style="gap:8px;align-items:center;">
+                  <div class="avatar-halo" style="width:30px;height:30px;">
+                    <img class="brand-avatar" src="/assets/avatar.webp" alt="Jarvis" />
+                  </div>
+                  <strong style="font-size:15px;">发现新版本 v${updateModal.latestVersion}</strong>
+                </div>
+                <span class="chip accent">${isDelta ? `增量更新${sizeMb ? ` · ${sizeMb}` : ""}` : `全量包${sizeMb ? ` · ${sizeMb}` : ""}`}</span>
+              </div>
+              <div class="muted" style="font-size:12px;">
+                当前版本 v${updateModal.currentVersion}${isDelta && fullMb ? `（相比全量 ${fullMb} 省流合并）` : ""}
+              </div>
+              ${updateModal.releaseNotes ? html`
+                <div class="update-modal-notes">${updateModal.releaseNotes}</div>
+              ` : null}
+              ${updateProgress ? html`
+                <div class="update-progress-wrap">
+                  <div class="row" style="justify-content:space-between;font-size:12px;">
+                    <span>${updateProgress.message || "正在更新…"}</span>
+                    <span>${pct}%</span>
+                  </div>
+                  <div class="update-progress-track">
+                    <div class="update-progress-fill" style="width:${pct}%;"></div>
+                  </div>
+                </div>
+              ` : null}
+              <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px;">
+                <button
+                  type="button"
+                  class="btn"
+                  disabled=${busy}
+                  onClick=${() => {
+                    try { window.JarvisNative?.skipUpdateForToday?.(); } catch {}
+                    setUpdateModal(null);
+                    showToast("已暂时跳过，明天再提醒你");
+                  }}
+                >暂时跳过</button>
+                <button
+                  type="button"
+                  class="btn primary"
+                  disabled=${busy}
+                  onClick=${() => {
+                    try {
+                      window.JarvisNative?.startAppUpdate?.(
+                        updateModal.downloadUrl || "",
+                        updateModal.mode || "full",
+                        updateModal.expectedSha256 || "",
+                        updateModal.latestVersion || ""
+                      );
+                    } catch {
+                      showToast("无法启动更新");
+                    }
+                  }}
+                >${busy ? "更新中…" : (isDelta ? "增量更新" : "立即更新")}</button>
+              </div>
+            </div>
+          </div>
+        `;
+      })() : null}
 
       ${state.toast ? html`<div class="toast">${state.toast}</div>` : null}
     </div>

@@ -89,7 +89,16 @@ class FloatingAssistantService : Service() {
     private var errorText: String? = null
     private var acknowledgedResult = ""
     private var compactProgress: TextView? = null
+    private var capsuleContainer: LinearLayout? = null
+    private var capsuleTitleText: TextView? = null
+    private var capsuleSubText: TextView? = null
+    private var capsuleStopButton: ImageButton? = null
+    private var capsuleMinimizeButton: ImageButton? = null
     private var compactForTask = false
+    private var overlayMode: OverlayMode = OverlayMode.BUBBLE
+    private var bubbleEdgePeeked = false
+    private var imeAvoidAnimator: ValueAnimator? = null
+    private val bubbleEdgePeekRunnable = Runnable { applyBubbleEdgePeek() }
     private var hiddenUntil = 0L
     private var pendingVoiceText: String? = null
     private var pendingVoiceSubmit: Runnable? = null
@@ -427,7 +436,11 @@ class FloatingAssistantService : Service() {
             }
             if (keyboard != imeHeight) {
                 imeHeight = keyboard
-                applyBubblePosition(force = true)
+                when (overlayMode) {
+                    OverlayMode.BUBBLE -> applyBubblePosition(force = true, animate = true)
+                    OverlayMode.CAPSULE -> applyCapsuleImeAvoidance()
+                    OverlayMode.CARD -> applyCardImeAvoidance()
+                }
             }
             view.onApplyWindowInsets(insets)
         }
@@ -438,17 +451,81 @@ class FloatingAssistantService : Service() {
             textSize = 11.5f
             setTextColor(palette.textPrimary)
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(12), 0)
+            visibility = View.GONE
+        }
+
+        // 灵动胶囊（三档形态之 CAPSULE：48dp 顶部居中，两行进度 + 点击展开卡片 + 停止/收起）
+        val capsule = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(8), dp(4))
             background = XiaoAiOverlayTheme.softPillDrawable(
                 this@FloatingAssistantService,
                 fill = palette.cardBg,
                 stroke = palette.border,
-                radiusDp = 16,
+                radiusDp = 24,
                 rippleColor = palette.ripple
             )
             visibility = View.GONE
         }
-        root.addView(compactProgress, LinearLayout.LayoutParams(-1, dp(32)))
+        val capsuleAvatar = XiaoAiOverlayTheme.createAvatarHaloView(this, 28)
+        capsule.addView(capsuleAvatar, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(8) })
+
+        val capsuleTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setOnClickListener { expand() }
+        }
+        val cTitle = TextView(this).apply {
+            text = "Jarvis · 执行中"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.textPrimary)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val cSub = TextView(this).apply {
+            text = "点击展开卡片或随时插话"
+            textSize = 10.5f
+            setTextColor(palette.textMuted)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        capsuleTitleText = cTitle
+        capsuleSubText = cSub
+        capsuleTextCol.addView(cTitle)
+        capsuleTextCol.addView(cSub)
+        capsule.addView(capsuleTextCol, LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(6)
+        })
+
+        val cStop = XiaoAiOverlayTheme.createCircleIconButton(
+            context = this,
+            icon = XiaoAiIconKind.STOP,
+            fill = palette.redSoft,
+            iconTint = palette.red,
+            ripple = palette.ripple,
+            stroke = palette.borderSubtle,
+            contentDesc = "停止当前任务"
+        ) { stopFloatingTask() }
+        capsuleStopButton = cStop
+        capsule.addView(cStop, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(4) })
+
+        val cMin = XiaoAiOverlayTheme.createCircleIconButton(
+            context = this,
+            icon = XiaoAiIconKind.CLOSE,
+            fill = palette.softBg,
+            iconTint = palette.textPrimary,
+            ripple = palette.ripple,
+            stroke = palette.borderSubtle,
+            contentDesc = "收起为侧边小球"
+        ) { collapse() }
+        capsuleMinimizeButton = cMin
+        capsule.addView(cMin, LinearLayout.LayoutParams(dp(28), dp(28)))
+
+        capsuleContainer = capsule
+        root.addView(capsule, LinearLayout.LayoutParams(-1, dp(FloatingOverlayGeometry.CAPSULE_HEIGHT_DP)))
 
         // 0. 顶部超小爱拖拽把手条（向下轻扫直接收起）
         val handlePill = View(this).apply {
@@ -551,7 +628,14 @@ class FloatingAssistantService : Service() {
             ripple = palette.ripple,
             stroke = palette.borderSubtle,
             contentDesc = "收起悬浮窗"
-        ) { collapse() }
+        ) {
+            val snap = FloatingAssistantController.snapshot
+            if (isRunActive() || snap.busy) {
+                compactProgress(snap)
+            } else {
+                collapse()
+            }
+        }
         collapseButton = closeBtn
 
         header.addView(screenBtn, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(6) })
@@ -1042,6 +1126,8 @@ class FloatingAssistantService : Service() {
                         val targetLeftX = if (snapLeft) dp(10) else (screenW - bw - dp(10)).coerceAtLeast(dp(10))
                         snapBubbleToEdge(window, window.x, targetLeftX, snapLeft)
                         persistBubblePosition(bubbleY, snapLeft)
+                    } else if (bubbleEdgePeeked) {
+                        wakeBubbleFromEdgePeek()
                     }
                     if (!moved && !longPressed) {
                         if (pendingVoiceText != null) editPendingVoice()
@@ -1083,6 +1169,7 @@ class FloatingAssistantService : Service() {
                     window.gravity = Gravity.TOP or if (dockLeft) Gravity.START else Gravity.END
                     window.x = dp(10)
                     runCatching { windowManager.updateViewLayout(content, window) }
+                    scheduleBubbleEdgePeek()
                 }
             })
             start()
@@ -1092,8 +1179,11 @@ class FloatingAssistantService : Service() {
     private fun expand() {
         val root = content as? LinearLayout ?: return
         val window = params ?: return
+        cancelBubbleEdgePeek()
         bubbleSnapAnimator?.cancel()
+        imeAvoidAnimator?.cancel()
         compactForTask = false
+        overlayMode = OverlayMode.CARD
         root.visibility = View.VISIBLE
         expanded = true
         isExpandedSheetVisible = true
@@ -1105,7 +1195,7 @@ class FloatingAssistantService : Service() {
         root.clipToOutline = true
         for (index in 0 until root.childCount) {
             val child = root.getChildAt(index)
-            val keepHidden = child === root.tag || child === compactProgress ||
+            val keepHidden = child === root.tag || child === compactProgress || child === capsuleContainer ||
                 child === voiceBar || child === progressText || child === returnRow
             child.visibility = if (keepHidden) View.GONE else View.VISIBLE
         }
@@ -1258,7 +1348,9 @@ class FloatingAssistantService : Service() {
             resetVoiceButtonUi()
         }
         stopFloatingSseSync()
+        cancelBubbleEdgePeek()
         bubbleSnapAnimator?.cancel()
+        imeAvoidAnimator?.cancel()
         root.animate().cancel()
         root.alpha = 1f
         root.scaleX = 1f
@@ -1267,6 +1359,7 @@ class FloatingAssistantService : Service() {
         expanded = false
         isExpandedSheetVisible = false
         compactForTask = false
+        overlayMode = OverlayMode.BUBBLE
         root.visibility = View.VISIBLE
         hideKeyboard()
         root.background = ColorDrawable(Color.TRANSPARENT)
@@ -1287,11 +1380,13 @@ class FloatingAssistantService : Service() {
         runCatching { windowManager.updateViewLayout(root, window) }
         // 键盘还开着时先让开输入区；键盘收起后这次调用会把气泡放回用户位置。
         applyBubblePosition(force = true)
+        scheduleBubbleEdgePeek()
     }
 
     private fun compactProgress(state: FloatingAssistantSnapshot) {
         val root = content as? LinearLayout ?: return
         val window = params ?: return
+        cancelBubbleEdgePeek()
         if (!compactForTask) {
             hideKeyboard()
             inputText?.clearFocus()
@@ -1299,25 +1394,124 @@ class FloatingAssistantService : Service() {
         compactForTask = true
         expanded = false
         isExpandedSheetVisible = false
+        overlayMode = OverlayMode.CAPSULE
         root.visibility = View.VISIBLE
         root.background = ColorDrawable(android.graphics.Color.TRANSPARENT)
         root.clipToOutline = false
         for (index in 0 until root.childCount) {
-            root.getChildAt(index).visibility = if (root.getChildAt(index) === compactProgress) View.VISIBLE else View.GONE
+            root.getChildAt(index).visibility = if (root.getChildAt(index) === capsuleContainer) View.VISIBLE else View.GONE
         }
-        compactProgress?.text = "Jarvis · ${operationLabel(state.operation.ifBlank { "执行中" })}  ${state.completedOperations}/${state.attemptedOperations}"
-        window.width = dp(230)
-        window.height = dp(32)
-        window.gravity = Gravity.TOP or Gravity.START
-        window.x = dp(8)
-        window.y = dp(26)
+        val headline = "Jarvis · ${operationLabel(state.operation.ifBlank { "执行中" })}"
+        val stepLine = if (state.attemptedOperations > 0) {
+            "步骤 ${state.completedOperations}/${state.attemptedOperations} · 点此展开/插话"
+        } else {
+            state.taskLabel.ifBlank { "点击展开卡片或随时插话" }
+        }
+        capsuleTitleText?.text = headline
+        capsuleSubText?.text = stepLine
+        compactProgress?.text = "$headline  ${state.completedOperations}/${state.attemptedOperations}"
+        val dm = resources.displayMetrics
+        window.width = FloatingOverlayGeometry.computeCapsuleWidthPx(dm.widthPixels, dm.density, headline, stepLine)
+        window.height = dp(FloatingOverlayGeometry.CAPSULE_HEIGHT_DP)
+        window.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        window.x = 0
+        window.y = FloatingOverlayGeometry.computeImeAvoidedY(
+            desiredY = dp(FloatingOverlayGeometry.SAFE_GAP_DP),
+            overlayHeightPx = window.height,
+            contentHeightPx = contentAreaHeight(),
+            imeHeightPx = imeHeight,
+            statusBarGuardPx = dp(FloatingOverlayGeometry.SAFE_GAP_DP),
+            keyboardGapPx = dp(FloatingOverlayGeometry.SAFE_GAP_DP)
+        )
+        // 可交互胶囊：允许用户点击文字展开卡片/插话，或点停止/收起
         window.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-        // Android 12+ only passes touches through an untrusted overlay below
-        // the maximum obscuring opacity (0.8 by default).
-        window.alpha = 0.7f
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        window.alpha = 0.96f
         runCatching { windowManager.updateViewLayout(root, window) }
-        android.util.Log.i("JarvisFloating", "compact progress: ${state.taskLabel} ${state.operation}")
+        android.util.Log.i("JarvisFloating", "capsule progress: ${state.taskLabel} ${state.operation}")
+    }
+
+    private fun scheduleBubbleEdgePeek() {
+        mainHandler.removeCallbacks(bubbleEdgePeekRunnable)
+        if (overlayMode != OverlayMode.BUBBLE || expanded || compactForTask) return
+        mainHandler.postDelayed(bubbleEdgePeekRunnable, FloatingOverlayGeometry.BUBBLE_EDGE_PEEK_IDLE_MS)
+    }
+
+    private fun cancelBubbleEdgePeek() {
+        mainHandler.removeCallbacks(bubbleEdgePeekRunnable)
+        if (bubbleEdgePeeked) {
+            bubbleEdgePeeked = false
+            params?.let { w ->
+                if (overlayMode == OverlayMode.BUBBLE) {
+                    w.x = dp(10)
+                    w.alpha = 1f
+                    runCatching { windowManager.updateViewLayout(content, w) }
+                }
+            }
+        }
+    }
+
+    private fun wakeBubbleFromEdgePeek() {
+        cancelBubbleEdgePeek()
+        scheduleBubbleEdgePeek()
+    }
+
+    private fun applyBubbleEdgePeek() {
+        if (overlayMode != OverlayMode.BUBBLE || expanded || compactForTask || stealthHidden) return
+        val root = content ?: return
+        val window = params ?: return
+        bubbleEdgePeeked = true
+        val startX = window.x
+        val targetX = FloatingOverlayGeometry.computeEdgePeekX(bubbleWindowPx())
+        bubbleSnapAnimator?.cancel()
+        bubbleSnapAnimator = ValueAnimator.ofInt(startX, targetX).apply {
+            duration = FloatingOverlayGeometry.IME_AVOID_ANIM_MS
+            addUpdateListener { anim ->
+                if (overlayMode != OverlayMode.BUBBLE || !bubbleEdgePeeked) return@addUpdateListener
+                window.x = anim.animatedValue as Int
+                window.alpha = 1f - 0.28f * anim.animatedFraction
+                runCatching { windowManager.updateViewLayout(root, window) }
+            }
+            start()
+        }
+    }
+
+    private fun applyCapsuleImeAvoidance() {
+        if (overlayMode != OverlayMode.CAPSULE) return
+        val root = content ?: return
+        val window = params ?: return
+        val targetY = FloatingOverlayGeometry.computeImeAvoidedY(
+            desiredY = window.y,
+            overlayHeightPx = window.height,
+            contentHeightPx = contentAreaHeight(),
+            imeHeightPx = imeHeight,
+            statusBarGuardPx = dp(FloatingOverlayGeometry.SAFE_GAP_DP),
+            keyboardGapPx = dp(FloatingOverlayGeometry.SAFE_GAP_DP)
+        )
+        animateWindowY(root, window, targetY)
+    }
+
+    private fun applyCardImeAvoidance() {
+        if (overlayMode != OverlayMode.CARD) return
+        val root = content ?: return
+        val window = params ?: return
+        val dm = resources.displayMetrics
+        val spec = computeExpandedPanelSpec(dm.widthPixels, dm.heightPixels, contentAreaHeight(), dm.density)
+        val targetBottom = if (imeHeight > 0) imeHeight + dp(FloatingOverlayGeometry.SAFE_GAP_DP) else spec.bottomMarginPx
+        animateWindowY(root, window, targetBottom)
+    }
+
+    private fun animateWindowY(root: View, window: WindowManager.LayoutParams, targetY: Int) {
+        if (window.y == targetY) return
+        imeAvoidAnimator?.cancel()
+        imeAvoidAnimator = ValueAnimator.ofInt(window.y, targetY).apply {
+            duration = FloatingOverlayGeometry.IME_AVOID_ANIM_MS
+            addUpdateListener { anim ->
+                window.y = anim.animatedValue as Int
+                runCatching { windowManager.updateViewLayout(root, window) }
+            }
+            start()
+        }
     }
 
     private fun styleBubble(bubble: ImageView) {
@@ -1732,7 +1926,7 @@ class FloatingAssistantService : Service() {
     }
 
     /** 折叠态下把气泡放到 [用户位置 › 键盘避让] 算出的窗口 y；展开/进度态不管（窗口尺寸另有语义）。 */
-    private fun applyBubblePosition(force: Boolean = false) {
+    private fun applyBubblePosition(force: Boolean = false, animate: Boolean = false) {
         if (expanded || compactForTask) return
         val window = params ?: return
         val root = content ?: return
@@ -1742,8 +1936,12 @@ class FloatingAssistantService : Service() {
         if (force) android.util.Log.i("JarvisFloating", "bubble y=" + next + " left=" + bubbleDockLeft + " user=" + bubbleY + " ime=" + imeHeight)
         if (!force && window.y == next && window.gravity == expectedGravity) return
         window.gravity = expectedGravity
-        window.y = next
-        runCatching { windowManager.updateViewLayout(root, window) }
+        if (animate && window.y != next) {
+            animateWindowY(root, window, next)
+        } else {
+            window.y = next
+            runCatching { windowManager.updateViewLayout(root, window) }
+        }
     }
 
     private fun performGesture(action: FloatingGestureAction, task: String) {

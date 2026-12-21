@@ -37,14 +37,47 @@ class ShizukuCompatibilityTest {
             )
         )
         assertEquals(
+            PrivilegedBackend.WIRELESS_ADB,
+            RootSystemController.selectPrivilegedBackend(
+                rootMode = 1,
+                rootAvailable = false,
+                shizukuGranted = false,
+                shizukuUid = -1,
+                wirelessAdbConnected = true
+            )
+        )
+        assertEquals(
+            PrivilegedBackend.SHIZUKU,
+            RootSystemController.selectPrivilegedBackend(
+                rootMode = 1,
+                rootAvailable = false,
+                shizukuGranted = true,
+                shizukuUid = 2000,
+                wirelessAdbConnected = true
+            )
+        )
+        assertEquals(
             PrivilegedBackend.NONE,
             RootSystemController.selectPrivilegedBackend(
                 rootMode = 1,
                 rootAvailable = false,
                 shizukuGranted = false,
-                shizukuUid = -1
+                shizukuUid = -1,
+                wirelessAdbConnected = false
             )
         )
+    }
+
+    @Test
+    fun validatesWirelessAdbPairingParams() {
+        val (ok, code) = WirelessAdbBridge.validatePairingParams(37891, " 123456 ")
+        assertTrue(ok)
+        assertEquals("123456", code)
+
+        assertFalse(WirelessAdbBridge.validatePairingParams(0, "123456").first)
+        assertFalse(WirelessAdbBridge.validatePairingParams(70000, "123456").first)
+        assertFalse(WirelessAdbBridge.validatePairingParams(37891, "12345").first)
+        assertFalse(WirelessAdbBridge.validatePairingParams(37891, "abcdef").first)
     }
 
     @Test

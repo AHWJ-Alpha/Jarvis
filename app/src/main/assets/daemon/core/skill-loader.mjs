@@ -66,7 +66,12 @@ function collectSkillsFromDir(dirPath, targetMap) {
   } catch {}
 }
 
-export function loadActiveSkillBlocks({ queryText = "", customSkillsDir = "", bundledSkillsDir = BUNDLED_SKILLS_DIR } = {}) {
+export function loadActiveSkillContext({
+  queryText = "",
+  customSkillsDir = "",
+  bundledSkillsDir = BUNDLED_SKILLS_DIR,
+  skillLearner = null
+} = {}) {
   const byName = new Map();
   collectSkillsFromDir(bundledSkillsDir, byName);
   if (customSkillsDir && customSkillsDir !== bundledSkillsDir) {
@@ -82,5 +87,28 @@ export function loadActiveSkillBlocks({ queryText = "", customSkillsDir = "", bu
       active.push(`### Skill: ${skill.name}\n${skill.body}`);
     }
   }
-  return active.join("\n\n");
+
+  const matchedLearnedIds = [];
+  if (skillLearner && typeof skillLearner.getRunnableSkills === "function") {
+    const learned = skillLearner.getRunnableSkills();
+    for (const item of learned) {
+      const triggers = Array.isArray(item.triggers) ? item.triggers : [];
+      const matched = triggers.length > 0 && triggers.some((kw) => hay.includes(String(kw).toLowerCase()));
+      if (!matched) continue;
+      const parsed = parseSkillMarkdown(item.markdown || "");
+      if (!parsed.body) continue;
+      matchedLearnedIds.push(item.id);
+      const badge = item.status === "trial" ? "试用" : "常用";
+      active.push(`### Learned Skill (${badge}): ${item.title || item.name}\n${parsed.body}`);
+    }
+  }
+
+  return {
+    text: active.join("\n\n"),
+    matchedLearnedIds
+  };
+}
+
+export function loadActiveSkillBlocks(options = {}) {
+  return loadActiveSkillContext(options).text;
 }

@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference
 enum class PrivilegedBackend(val key: String, val label: String) {
     ROOT("root", "Root (uid=0)"),
     SHIZUKU("shizuku", "Shizuku (uid=2000)"),
+    WIRELESS_ADB("wireless_adb", "无线调试 ADB (uid=2000)"),
     NONE("none", "无特权")
 }
 

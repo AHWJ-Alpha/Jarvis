@@ -1,4 +1,4 @@
-import { loadActiveSkillBlocks } from "./skill-loader.mjs";
+import { loadActiveSkillContext } from "./skill-loader.mjs";
 
 const PREV_STALL_REGEX = /(?:可就|这就|人家可就|我可就)不客气[了咯哦]?|(?:可要|准备要?|这就准备)动手了|停在半路|(?:说了|说实话|亲口说|老实说|先答应[^，。！？\n]{0,10})[^。！？\n]{0,18}才(?:动|给|继续|开始|饶|帮)|得听你亲口说|先回答(?:我|人家)|(?:你要我|需要我|想让我)(?:具体)?(?:做|干)什么/;
 const USER_STOP_REGEX = /^[\s]*(?:停(?:一下|下|止|吧|了)|停(?=$|[！!。.,，\s])|别(?:动|碰|弄|这样|闹)|不要了|算了|取消|stop\b)/i;
@@ -100,6 +100,7 @@ export function buildTurnMessages({
   workspaceSummary = "",
   integrityMonitor = null,
   customSkillsDir = "",
+  skillLearner = null,
   nowMs = Date.now()
 }) {
   const core = personaEngine.getActiveCore();
@@ -154,13 +155,14 @@ export function buildTurnMessages({
     "行动与推进铁律：禁止反复反问“你要干什么/确认要继续吗”，也禁止连续多轮停留在“准备动手/慢慢靠近/先答应我”等重复铺垫而无实质推进；用户意图明确时，无论是情景扮演还是工具操作，本轮必须直接执行并推进到具体下一幕或实际结果。"
   ].join("\n"));
 
-  // 2b. Active Skills (always-active & keyword-triggered SKILL.md modules)
-  const activeSkills = loadActiveSkillBlocks({
+  // 2b. Active Skills (always-active, keyword-triggered & approved learned SKILL.md modules)
+  const activeSkillCtx = loadActiveSkillContext({
     queryText: `${userInput}\n${recentSnippet}`,
-    customSkillsDir
+    customSkillsDir,
+    skillLearner
   });
-  if (activeSkills) {
-    systemParts.push(`【已挂载核心技能（Active Skills）】\n${activeSkills}`);
+  if (activeSkillCtx.text) {
+    systemParts.push(`【已挂载核心技能（Active Skills）】\n${activeSkillCtx.text}`);
   }
 
   // 3. L2/L3 Relationship + Decaying Mood + World Facts

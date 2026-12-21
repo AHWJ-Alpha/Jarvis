@@ -43,10 +43,12 @@ object RootSystemController {
         rootMode: Int,
         rootAvailable: Boolean,
         shizukuGranted: Boolean,
-        shizukuUid: Int = 2000
+        shizukuUid: Int = 2000,
+        wirelessAdbConnected: Boolean = false
     ): PrivilegedBackend = when {
         rootMode == 2 && rootAvailable -> PrivilegedBackend.ROOT
         shizukuGranted -> if (shizukuUid == 0) PrivilegedBackend.ROOT else PrivilegedBackend.SHIZUKU
+        wirelessAdbConnected -> PrivilegedBackend.WIRELESS_ADB
         rootMode == 2 -> PrivilegedBackend.ROOT
         else -> PrivilegedBackend.NONE
     }
@@ -63,19 +65,22 @@ object RootSystemController {
         val rootMode = ctx?.getSharedPreferences("jarvis_config", Context.MODE_PRIVATE)?.getInt("rootMode", 1) ?: 1
         val shizukuGranted = ShizukuBridge.isReady()
         val shizukuUid = if (shizukuGranted) ShizukuBridge.shizukuUid() else 2000
+        val wirelessAdbConnected = WirelessAdbBridge.isConnected()
         val rootAliveOrPossible = persistentProcess?.isAlive == true || cachedRootAvailable != false
         return selectPrivilegedBackend(
             rootMode = rootMode,
             rootAvailable = rootAliveOrPossible,
             shizukuGranted = shizukuGranted,
-            shizukuUid = shizukuUid
+            shizukuUid = shizukuUid,
+            wirelessAdbConnected = wirelessAdbConnected
         )
     }
 
     fun hasPrivilegedShell(context: Context): Boolean {
         appContextRef = context.applicationContext
         ShizukuBridge.initPackage(context)
-        return isFullRoot(context) || ShizukuBridge.isReady()
+        WirelessAdbBridge.init(context)
+        return isFullRoot(context) || ShizukuBridge.isReady() || WirelessAdbBridge.isConnected()
     }
 
     fun executeCapability(context: Context, arguments: JSONObject): CapabilityResult {
@@ -84,7 +89,20 @@ object RootSystemController {
         ShizukuBridge.initPackage(appContext)
         val fullRoot = isFullRoot(appContext)
         val shizukuReady = ShizukuBridge.isReady()
+        val wirelessAdbReady = WirelessAdbBridge.isConnected()
         val action = arguments.optString("action", "status").trim().lowercase()
+        if (action == "pair_wireless_adb") {
+            val port = arguments.optInt("port", -1)
+            val code = arguments.optString("code", "")
+            val (ok, msg) = WirelessAdbBridge.pair(appContext, port, code)
+            if (ok) WirelessAdbBridge.connect(appContext)
+            return CapabilityResult(ok, msg, WirelessAdbBridge.statusJson(appContext))
+        }
+        if (action == "connect_wireless_adb") {
+            val port = arguments.optInt("port", -1)
+            val (ok, msg) = WirelessAdbBridge.connect(appContext, port)
+            return CapabilityResult(ok, msg, WirelessAdbBridge.statusJson(appContext))
+        }
         if (action == "request_shizuku") {
             val requested = ShizukuBridge.requestPermission()
             val status = inspectSystemStatus(appContext)
@@ -109,8 +127,8 @@ object RootSystemController {
                 )
             }
         }
-        if (!fullRoot && !shizukuReady && action != "status") {
-            return CapabilityResult(false, "需要先授权 Shizuku 或在设置中开启 root 完全模式")
+        if (!fullRoot && !shizukuReady && !wirelessAdbReady && action != "status") {
+            return CapabilityResult(false, "需要先授权 Shizuku、连接无线调试 ADB 或在设置中开启 root 完全模式")
         }
         return when (action) {
             "status" -> inspectSystemStatus(appContext)
@@ -166,9 +184,13 @@ object RootSystemController {
         if (backend == PrivilegedBackend.SHIZUKU) {
             return ShizukuBridge.exec(command, timeoutMs)
         }
+        if (backend == PrivilegedBackend.WIRELESS_ADB) {
+            return WirelessAdbBridge.exec(command, timeoutMs)
+        }
         if (backend == PrivilegedBackend.NONE) {
             if (ShizukuBridge.isReady()) return ShizukuBridge.exec(command, timeoutMs)
-            return false to "no privileged shell (Root or Shizuku) available"
+            if (WirelessAdbBridge.isConnected()) return WirelessAdbBridge.exec(command, timeoutMs)
+            return false to "no privileged shell (Root, Shizuku, or Wireless ADB) available"
         }
         var shouldFallbackOneShot = false
         synchronized(shellLock) {
@@ -216,8 +238,15 @@ object RootSystemController {
         if (backend == PrivilegedBackend.SHIZUKU) {
             return ShizukuBridge.execBinary(command, timeoutMs)
         }
+        if (backend == PrivilegedBackend.WIRELESS_ADB) {
+            return WirelessAdbBridge.execBinary(command, timeoutMs)
+        }
         if (backend == PrivilegedBackend.NONE) {
-            return if (ShizukuBridge.isReady()) ShizukuBridge.execBinary(command, timeoutMs) else null
+            return when {
+                ShizukuBridge.isReady() -> ShizukuBridge.execBinary(command, timeoutMs)
+                WirelessAdbBridge.isConnected() -> WirelessAdbBridge.execBinary(command, timeoutMs)
+                else -> null
+            }
         }
         val suBytes = runCatching {
             val process = ProcessBuilder("su", "-c", command).start()

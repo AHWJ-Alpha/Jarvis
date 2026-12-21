@@ -12,8 +12,8 @@ android {
         applicationId = "com.jarvis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.0.19"
+        versionCode = 20
+        versionName = "0.0.20"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -42,6 +42,16 @@ android {
         buildConfig = true
         aidl = true
     }
+
+    packaging {
+        resources {
+            excludes += listOf(
+                "org/bouncycastle/pqc/crypto/picnic/lowmcL1.bin.properties",
+                "org/bouncycastle/pqc/crypto/picnic/lowmcL3.bin.properties",
+                "org/bouncycastle/pqc/crypto/picnic/lowmcL5.bin.properties"
+            )
+        }
+    }
 }
 
 dependencies {
@@ -57,6 +67,10 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended:1.7.4")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    // Wireless ADB self-pairing fallback (non-root, no Shizuku required on Android 11+)
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("org.conscrypt:conscrypt-android:2.8.0")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
     // Bundled offline Chinese + Latin ML Kit OCR so WebView screenshot recognition
     // works immediately on-device without waiting for Play Services thin-module download.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
@@ -65,6 +79,10 @@ dependencies {
     // library avoids shipping the unaligned graphics-path ELF on 16 KB devices.
     configurations.configureEach {
         exclude(group = "androidx.graphics", module = "graphics-path")
+        resolutionStrategy.force(
+            "org.bouncycastle:bcutil-jdk15to18:1.81",
+            "org.bouncycastle:bcprov-jdk15to18:1.81"
+        )
     }
     debugImplementation("androidx.compose.ui:ui-tooling:1.7.4")
 }

@@ -249,6 +249,24 @@ function handleSseEvent(eventName, payload) {
       refreshPersonaAndState().catch(() => {});
       showToast("已自动整理较早对话记录");
       break;
+    case "skill_drafted":
+      if (data.skill?.title) {
+        showToast(data.updated ? `已更新技能草稿：${data.skill.title}` : `新学到技能（待确认）：${data.skill.title}`, 4200);
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("jarvis:skills-updated", { detail: data }));
+      }
+      break;
+    case "skill_status_changed":
+      if (data.skill?.status === "active") {
+        showToast(`技能已晋升为常用：${data.skill.title || data.skill.id}`);
+      } else if (data.skill?.status === "disabled" && data.skill?.disabledReason === "consecutive_failures") {
+        showToast(`技能连续失败已自动停用：${data.skill.title || data.skill.id}`, 4200);
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("jarvis:skills-updated", { detail: data }));
+      }
+      break;
     default:
       break;
   }

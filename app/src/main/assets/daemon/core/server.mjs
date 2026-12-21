@@ -18,6 +18,7 @@ import { createScheduler } from "./scheduler.mjs";
 import { createAgentLoop } from "./agent-loop.mjs";
 import { runLegacyMigration, syncLegacyAdditions } from "./legacy-migrator.mjs";
 import { createVoiceService } from "./voice-service.mjs";
+import { createSkillLearner } from "./skill-learner.mjs";
 import { executeWebSearch } from "./web-search.mjs";
 
 const VERSION = "1.0.0-alpha";
@@ -152,6 +153,9 @@ export function createDaemonServer(options = {}) {
   });
   const bridgeClient = createBridgeClient({ bridgeUrl, bridgeToken });
   const scheduler = createScheduler(dataDir, { bridgeClient });
+  const openclawSkillsDir = options.openclawSkillsDir ||
+    (process.env.JARVIS_RUNTIME_DIR ? path.join(process.env.JARVIS_RUNTIME_DIR, "openclaw", "skills") : "");
+  const skillLearner = createSkillLearner(dataDir, { openclawSkillsDir });
   const agentLoop = createAgentLoop({
     bus,
     authStore,
@@ -163,6 +167,7 @@ export function createDaemonServer(options = {}) {
     sessionWorkspace,
     scheduler,
     bridgeClient,
+    skillLearner,
     gatewayUrl,
     gatewayTokenFile
   });
@@ -1041,6 +1046,105 @@ export function createDaemonServer(options = {}) {
           count: body.count ?? 6
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/model-profiles") {
+        sendJson(res, 200, { ok: true, profiles: settingsStore.listModelProfiles() });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/model-profiles") {
+        const body = await readJsonBody(req);
+        const result = settingsStore.upsertModelProfile(body);
+        if (result.profile?.isActive && bridgeClient && typeof bridgeClient.call === "function") {
+          bridgeClient
+            .call("gateway.sync", { ensureRunning: result.settings.engine === "openclaw" }, { timeoutMs: 30_000 })
+            .catch(() => {});
+        }
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      const mpActMatch = /^\/api\/model-profiles\/([^/]+)\/activate$/.exec(pathname);
+      if (mpActMatch && method === "POST") {
+        const result = settingsStore.activateModelProfile(decodeSeg(mpActMatch[1]));
+        if (!result) {
+          sendJson(res, 404, { ok: false, error: "profile_not_found" });
+          return;
+        }
+        if (bridgeClient && typeof bridgeClient.call === "function") {
+          bridgeClient
+            .call("gateway.sync", { ensureRunning: result.settings.engine === "openclaw" }, { timeoutMs: 30_000 })
+            .catch(() => {});
+        }
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      const mpFbMatch = /^\/api\/model-profiles\/([^/]+)\/fallback$/.exec(pathname);
+      if (mpFbMatch && method === "POST") {
+        const body = await readJsonBody(req);
+        const result = settingsStore.toggleFallbackModelProfile(decodeSeg(mpFbMatch[1]), Boolean(body.isFallback));
+        if (!result) {
+          sendJson(res, 404, { ok: false, error: "profile_not_found" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      const mpDelMatch = /^\/api\/model-profiles\/([^/]+)$/.exec(pathname);
+      if (mpDelMatch && method === "DELETE") {
+        const ok = settingsStore.deleteModelProfile(decodeSeg(mpDelMatch[1]));
+        if (!ok) {
+          sendJson(res, 404, { ok: false, error: "profile_not_found" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, settings: settingsStore.getSettings() });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/skills") {
+        sendJson(res, 200, { ok: true, skills: skillLearner.listSkills() });
+        return;
+      }
+
+      const skillActionMatch = /^\/api\/skills\/([^/]+)\/(approve|disable)$/.exec(pathname);
+      if (skillActionMatch && method === "POST") {
+        const skillId = decodeSeg(skillActionMatch[1]);
+        const action = skillActionMatch[2];
+        const updated = action === "approve"
+          ? skillLearner.approveSkill(skillId)
+          : skillLearner.disableSkill(skillId, { reason: "manual" });
+        if (!updated) {
+          sendJson(res, 404, { ok: false, error: "skill_not_found" });
+          return;
+        }
+        bus.publish("skill_status_changed", { skill: updated, action }, null);
+        sendJson(res, 200, { ok: true, skill: updated });
+        return;
+      }
+
+      const skillItemMatch = /^\/api\/skills\/([^/]+)$/.exec(pathname);
+      if (skillItemMatch && method === "GET") {
+        const detail = skillLearner.getSkill(decodeSeg(skillItemMatch[1]));
+        if (!detail) {
+          sendJson(res, 404, { ok: false, error: "skill_not_found" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, skill: detail });
+        return;
+      }
+      if (skillItemMatch && method === "DELETE") {
+        const skillId = decodeSeg(skillItemMatch[1]);
+        const deleted = skillLearner.deleteSkill(skillId);
+        if (!deleted) {
+          sendJson(res, 404, { ok: false, error: "skill_not_found" });
+          return;
+        }
+        bus.publish("skill_status_changed", { id: skillId, deleted: true }, null);
+        sendJson(res, 200, { ok: true, deleted: true });
         return;
       }
 

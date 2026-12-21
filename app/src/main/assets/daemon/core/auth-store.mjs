@@ -32,12 +32,21 @@ export function createAuthStore(dataDir) {
 
   function loadSecretsRaw() {
     const raw = readJson(secretsFile, {});
+    const profileApiKeys = {};
+    if (raw?.profileApiKeys && typeof raw.profileApiKeys === "object") {
+      for (const [pid, val] of Object.entries(raw.profileApiKeys)) {
+        if (pid && typeof val === "string" && val.trim()) {
+          profileApiKeys[pid] = val.trim();
+        }
+      }
+    }
     return {
       modelApiKey: typeof raw?.modelApiKey === "string" ? raw.modelApiKey.trim() : "",
       visionApiKey: typeof raw?.visionApiKey === "string" ? raw.visionApiKey.trim() : "",
       sttApiKey: typeof raw?.sttApiKey === "string" ? raw.sttApiKey.trim() : "",
       ttsApiKey: typeof raw?.ttsApiKey === "string" ? raw.ttsApiKey.trim() : "",
-      searchApiKey: typeof raw?.searchApiKey === "string" ? raw.searchApiKey.trim() : ""
+      searchApiKey: typeof raw?.searchApiKey === "string" ? raw.searchApiKey.trim() : "",
+      profileApiKeys
     };
   }
 
@@ -53,8 +62,34 @@ export function createAuthStore(dataDir) {
         if (!isMaskedSecret(next)) current[key] = next;
       }
     }
+    if (patch?.profileApiKeys && typeof patch.profileApiKeys === "object") {
+      for (const [pid, rawVal] of Object.entries(patch.profileApiKeys)) {
+        if (!pid) continue;
+        const next = String(rawVal ?? "").trim();
+        if (!next) {
+          delete current.profileApiKeys[pid];
+        } else if (!isMaskedSecret(next)) {
+          current.profileApiKeys[pid] = next;
+        }
+      }
+    }
     writeJsonAtomic(secretsFile, current);
     return getMaskedSecrets();
+  }
+
+  function getProfileApiKey(profileId) {
+    const sec = loadSecretsRaw();
+    return String(sec.profileApiKeys?.[profileId] || "").trim();
+  }
+
+  function setProfileApiKey(profileId, apiKey) {
+    if (!profileId) return;
+    setSecrets({ profileApiKeys: { [profileId]: apiKey } });
+  }
+
+  function deleteProfileApiKey(profileId) {
+    if (!profileId) return;
+    setSecrets({ profileApiKeys: { [profileId]: "" } });
   }
 
   function getMaskedSecrets() {
@@ -171,6 +206,9 @@ export function createAuthStore(dataDir) {
     getSecrets,
     setSecrets,
     getMaskedSecrets,
+    getProfileApiKey,
+    setProfileApiKey,
+    deleteProfileApiKey,
     issuePairCode,
     redeemPairCode,
     verifyRemoteToken,

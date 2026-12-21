@@ -1,5 +1,7 @@
+import crypto from "node:crypto";
 import path from "node:path";
 import { ensureDir, readJson, writeJsonAtomic } from "./storage.mjs";
+import { maskSecret } from "./auth-store.mjs";
 
 const DEFAULT_SETTINGS = {
   engine: "openclaw",
@@ -7,6 +9,8 @@ const DEFAULT_SETTINGS = {
   modelBaseUrl: "",
   modelName: "",
   modelChain: "",
+  activeModelProfileId: "",
+  modelProfiles: [],
   deepThinkingEnabled: false,
   reasoningEffort: "off",
   deepThinkingModel: "",
@@ -44,16 +48,37 @@ export function createSettingsStore(dataDir, authStore) {
 
   function loadRaw() {
     const raw = readJson(settingsFile, {});
-    return {
+    const merged = {
       ...DEFAULT_SETTINGS,
       ...(raw && typeof raw === "object" ? raw : {})
     };
+    merged.modelProfiles = Array.isArray(merged.modelProfiles)
+      ? merged.modelProfiles.filter((p) => p && typeof p === "object" && p.id)
+      : [];
+    return merged;
+  }
+
+  function decorateProfile(p, activeId) {
+    const key = typeof authStore.getProfileApiKey === "function" ? authStore.getProfileApiKey(p.id) : "";
+    return {
+      ...p,
+      isActive: Boolean(activeId && p.id === activeId),
+      isFallback: Boolean(p.isFallback),
+      hasApiKey: Boolean(key),
+      maskedApiKey: maskSecret(key)
+    };
+  }
+
+  function listModelProfiles() {
+    const cfg = loadRaw();
+    return cfg.modelProfiles.map((p) => decorateProfile(p, cfg.activeModelProfileId));
   }
 
   function getSettings() {
     const cfg = loadRaw();
     return {
       ...cfg,
+      modelProfiles: cfg.modelProfiles.map((p) => decorateProfile(p, cfg.activeModelProfileId)),
       ...authStore.getMaskedSecrets()
     };
   }
@@ -88,6 +113,9 @@ export function createSettingsStore(dataDir, authStore) {
       } else if (k === "ttsPitch") {
         const num = Math.round(Number(v));
         next.ttsPitch = Number.isFinite(num) ? Math.max(-20, Math.min(20, num)) : current.ttsPitch;
+      } else if (k === "modelProfiles") {
+        // Managed through dedicated profile methods to keep secrets isolated
+        continue;
       } else if (typeof DEFAULT_SETTINGS[k] === "boolean") {
         next[k] = Boolean(v);
       } else if (typeof DEFAULT_SETTINGS[k] === "number") {
@@ -100,9 +128,146 @@ export function createSettingsStore(dataDir, authStore) {
     return getSettings();
   }
 
+  function upsertModelProfile({
+    id = "",
+    name = "",
+    provider = "",
+    baseUrl = "",
+    model = "",
+    apiKey = undefined,
+    isFallback = undefined,
+    activate = false
+  } = {}) {
+    const cleanBase = String(baseUrl || "").trim().replace(/\/+$/, "");
+    const cleanModel = String(model || "").trim();
+    if (!cleanBase || !cleanModel) {
+      throw Object.assign(new Error("base_url_and_model_required"), { status: 400 });
+    }
+    const cfg = loadRaw();
+    const now = Date.now();
+    const cleanProvider = String(provider || "").trim() || inferProviderLabel(cleanBase);
+    const cleanName = String(name || "").trim() || `${cleanProvider} · ${cleanModel}`;
+    const existingIdx = id ? cfg.modelProfiles.findIndex((p) => p.id === id) : -1;
+
+    let targetId = id;
+    if (existingIdx >= 0) {
+      const prev = cfg.modelProfiles[existingIdx];
+      cfg.modelProfiles[existingIdx] = {
+        ...prev,
+        name: cleanName,
+        provider: cleanProvider,
+        baseUrl: cleanBase,
+        model: cleanModel,
+        isFallback: isFallback !== undefined ? Boolean(isFallback) : Boolean(prev.isFallback),
+        updatedAt: now
+      };
+      targetId = prev.id;
+    } else {
+      targetId = `mp_${crypto.randomUUID().slice(0, 10)}`;
+      cfg.modelProfiles.push({
+        id: targetId,
+        name: cleanName,
+        provider: cleanProvider,
+        baseUrl: cleanBase,
+        model: cleanModel,
+        isFallback: Boolean(isFallback),
+        createdAt: now,
+        updatedAt: now
+      });
+    }
+
+    if (apiKey !== undefined && String(apiKey).trim()) {
+      authStore.setProfileApiKey(targetId, String(apiKey).trim());
+    } else if (existingIdx < 0 && cleanBase === String(cfg.modelBaseUrl || "").trim().replace(/\/+$/, "")) {
+      // Saving current active provider config as a profile inherits current key if user left key blank
+      const curKey = authStore.getSecrets().modelApiKey;
+      if (curKey) authStore.setProfileApiKey(targetId, curKey);
+    }
+
+    if (activate || !cfg.activeModelProfileId) {
+      cfg.activeModelProfileId = targetId;
+      cfg.modelBaseUrl = cleanBase;
+      cfg.modelName = cleanModel;
+      const effectiveKey = authStore.getProfileApiKey(targetId);
+      if (effectiveKey) authStore.setSecrets({ modelApiKey: effectiveKey });
+    } else if (cfg.activeModelProfileId === targetId) {
+      cfg.modelBaseUrl = cleanBase;
+      cfg.modelName = cleanModel;
+      const effectiveKey = authStore.getProfileApiKey(targetId);
+      if (effectiveKey) authStore.setSecrets({ modelApiKey: effectiveKey });
+    }
+
+    writeJsonAtomic(settingsFile, cfg);
+    return {
+      profile: decorateProfile(cfg.modelProfiles.find((p) => p.id === targetId), cfg.activeModelProfileId),
+      settings: getSettings()
+    };
+  }
+
+  function activateModelProfile(profileId) {
+    const cfg = loadRaw();
+    const target = cfg.modelProfiles.find((p) => p.id === profileId);
+    if (!target) return null;
+    cfg.activeModelProfileId = target.id;
+    cfg.modelBaseUrl = target.baseUrl;
+    cfg.modelName = target.model;
+    const key = authStore.getProfileApiKey(target.id);
+    if (key) authStore.setSecrets({ modelApiKey: key });
+    writeJsonAtomic(settingsFile, cfg);
+    return {
+      profile: decorateProfile(target, cfg.activeModelProfileId),
+      settings: getSettings()
+    };
+  }
+
+  function toggleFallbackModelProfile(profileId, isFallback) {
+    const cfg = loadRaw();
+    const target = cfg.modelProfiles.find((p) => p.id === profileId);
+    if (!target) return null;
+    target.isFallback = Boolean(isFallback);
+    target.updatedAt = Date.now();
+    writeJsonAtomic(settingsFile, cfg);
+    return {
+      profile: decorateProfile(target, cfg.activeModelProfileId),
+      settings: getSettings()
+    };
+  }
+
+  function deleteModelProfile(profileId) {
+    const cfg = loadRaw();
+    const idx = cfg.modelProfiles.findIndex((p) => p.id === profileId);
+    if (idx < 0) return false;
+    cfg.modelProfiles.splice(idx, 1);
+    if (cfg.activeModelProfileId === profileId) {
+      cfg.activeModelProfileId = cfg.modelProfiles[0]?.id || "";
+    }
+    authStore.deleteProfileApiKey(profileId);
+    writeJsonAtomic(settingsFile, cfg);
+    return true;
+  }
+
   return {
     getSettings,
     updateSettings,
-    loadRaw
+    loadRaw,
+    listModelProfiles,
+    upsertModelProfile,
+    activateModelProfile,
+    toggleFallbackModelProfile,
+    deleteModelProfile
   };
+}
+
+function inferProviderLabel(baseUrl) {
+  const low = String(baseUrl || "").toLowerCase();
+  if (low.includes("deepseek")) return "DeepSeek";
+  if (low.includes("siliconflow")) return "硅基流动";
+  if (low.includes("openrouter")) return "OpenRouter";
+  if (low.includes("moonshot")) return "Kimi";
+  if (low.includes("bigmodel")) return "智谱";
+  if (low.includes("openai.com")) return "OpenAI";
+  if (low.includes("anthropic")) return "Anthropic";
+  if (low.includes("generativelanguage")) return "Gemini";
+  if (low.includes("127.0.0.1") || low.includes("localhost")) return "本地模型";
+  return "自定义接口";
 }

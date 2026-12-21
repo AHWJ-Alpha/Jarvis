@@ -26,6 +26,98 @@ export function SystemView({ state }) {
   const [discoveredModels, setDiscoveredModels] = useState([]);
   const [discoveringModels, setDiscoveringModels] = useState(false);
   const [modelFilter, setModelFilter] = useState("");
+  const [learnedSkills, setLearnedSkills] = useState([]);
+  const [adbPairPort, setAdbPairPort] = useState("");
+  const [adbPairCode, setAdbPairCode] = useState("");
+  const [adbConnectPort, setAdbConnectPort] = useState("");
+  const [adbBusy, setAdbBusy] = useState(false);
+  const [profileName, setProfileName] = useState("");
+  const [profileProvider, setProfileProvider] = useState("");
+  const [profileFallback, setProfileFallback] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState("");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  const modelProfiles = Array.isArray(settings.modelProfiles) ? settings.modelProfiles : [];
+
+  const PROVIDER_PRESETS = [
+    { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1" },
+    { label: "硅基流动", baseUrl: "https://api.siliconflow.cn/v1" },
+    { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+    { label: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+    { label: "Kimi", baseUrl: "https://api.moonshot.cn/v1" },
+    { label: "智谱", baseUrl: "https://open.bigmodel.cn/api/paas/v4" }
+  ];
+
+  async function onSaveAsProfile(activateNow = false) {
+    const baseUrl = String(form.modelBaseUrl || "").trim();
+    const model = String(form.modelName || "").trim();
+    if (!baseUrl || !model) {
+      showToast("请先填写接口地址和模型名称");
+      return;
+    }
+    const body = {
+      id: editingProfileId || "",
+      name: profileName.trim(),
+      provider: profileProvider.trim(),
+      baseUrl,
+      model,
+      isFallback: Boolean(profileFallback),
+      activate: Boolean(activateNow)
+    };
+    if (form.modelApiKey) body.apiKey = form.modelApiKey;
+    await apiFetch("/api/model-profiles", { method: "POST", body });
+    setEditingProfileId("");
+    setProfileName("");
+    setProfileProvider("");
+    setProfileFallback(false);
+    await refreshSystemAndSettings();
+    showToast(activateNow ? `已保存并切换到 ${model}` : `已保存模型档案 ${model}`);
+  }
+
+  async function onActivateProfile(p) {
+    await apiFetch(`/api/model-profiles/${encodeURIComponent(p.id)}/activate`, { method: "POST" });
+    await refreshSystemAndSettings();
+    showToast(`已切换主模型：${p.name || p.model}`);
+  }
+
+  async function onToggleProfileFallback(p) {
+    const next = !p.isFallback;
+    await apiFetch(`/api/model-profiles/${encodeURIComponent(p.id)}/fallback`, {
+      method: "POST",
+      body: { isFallback: next }
+    });
+    await refreshSystemAndSettings();
+    showToast(next ? `已设为备选模型：${p.name || p.model}` : `已取消备选：${p.name || p.model}`);
+  }
+
+  async function onDeleteProfile(p) {
+    await apiFetch(`/api/model-profiles/${encodeURIComponent(p.id)}`, { method: "DELETE" });
+    if (editingProfileId === p.id) setEditingProfileId("");
+    await refreshSystemAndSettings();
+    showToast("已删除模型档案");
+  }
+
+  async function refreshLearnedSkills() {
+    try {
+      const res = await apiFetch("/api/skills");
+      setLearnedSkills(Array.isArray(res?.skills) ? res.skills : []);
+    } catch {}
+  }
+
+  function refreshPrivilegeStatusLocal() {
+    if (nativeBridge && typeof nativeBridge.getPrivilegeStatus === "function") {
+      try {
+        const next = JSON.parse(nativeBridge.getPrivilegeStatus());
+        setPrivStatus(next);
+        if (next?.wirelessAdb?.pairingPort > 0 && !adbPairPort) {
+          setAdbPairPort(String(next.wirelessAdb.pairingPort));
+        }
+        if (next?.wirelessAdb?.connectPort > 0 && !adbConnectPort) {
+          setAdbConnectPort(String(next.wirelessAdb.connectPort));
+        }
+      } catch {}
+    }
+  }
 
   useEffect(() => {
     setForm({
@@ -62,17 +154,14 @@ export function SystemView({ state }) {
   useEffect(() => {
     if (state.activeTab === "system") {
       refreshSystemAndSettings();
+      refreshLearnedSkills();
     }
     if (nativeBridge && typeof nativeBridge.getPermissionsStatus === "function") {
       try {
         setPerms(JSON.parse(nativeBridge.getPermissionsStatus()));
       } catch {}
     }
-    if (nativeBridge && typeof nativeBridge.getPrivilegeStatus === "function") {
-      try {
-        setPrivStatus(JSON.parse(nativeBridge.getPrivilegeStatus()));
-      } catch {}
-    }
+    refreshPrivilegeStatusLocal();
   }, [state.activeTab]);
 
   useEffect(() => {
@@ -90,11 +179,16 @@ export function SystemView({ state }) {
         showToast(detail.shizukuGranted ? "Shizuku 已授权就绪" : "Shizuku 权限状态已更新");
       }
     }
+    function onSkillsUpdate() {
+      refreshLearnedSkills();
+    }
     window.addEventListener("jarvis:permissions", onPermUpdate);
     window.addEventListener("jarvis:privilege-changed", onPrivUpdate);
+    window.addEventListener("jarvis:skills-updated", onSkillsUpdate);
     return () => {
       window.removeEventListener("jarvis:permissions", onPermUpdate);
       window.removeEventListener("jarvis:privilege-changed", onPrivUpdate);
+      window.removeEventListener("jarvis:skills-updated", onSkillsUpdate);
     };
   }, []);
 
@@ -480,7 +574,76 @@ export function SystemView({ state }) {
         ` : null}
 
         <form class="card" onSubmit=${onSaveModel}>
-          <div class="card-title">AI 模型连接</div>
+          <div class="row" style="justify-content:space-between;align-items:center;">
+            <div class="card-title" style="margin:0;">AI 模型连接与多运营商切换</div>
+            <span class="chip">${modelProfiles.length} 个档案</span>
+          </div>
+
+          ${modelProfiles.length > 0 ? html`
+            <div class="profile-list">
+              ${modelProfiles.map((p) => html`
+                <div
+                  key=${p.id}
+                  class="profile-card ${p.isActive ? "active" : ""}"
+                  onClick=${() => { if (!p.isActive) onActivateProfile(p).catch(() => {}); }}
+                >
+                  <div class="row" style="justify-content:space-between;align-items:center;">
+                    <strong style="font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.name || p.model}</strong>
+                    <div class="row" style="gap:4px;">
+                      ${p.isActive ? html`<span class="chip green">主用</span>` : null}
+                      ${p.isFallback ? html`<span class="chip accent">备选</span>` : null}
+                    </div>
+                  </div>
+                  <div class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                    ${p.provider || "接口"} · ${p.model} · ${p.baseUrl}
+                  </div>
+                  <div class="row" style="gap:6px;" onClick=${(e) => e.stopPropagation()}>
+                    ${!p.isActive ? html`
+                      <button type="button" class="btn sm primary" onClick=${() => onActivateProfile(p).catch(() => {})}>切换主用</button>
+                    ` : null}
+                    <button type="button" class="btn sm ${p.isFallback ? "primary" : ""}" onClick=${() => onToggleProfileFallback(p).catch(() => {})}>
+                      ${p.isFallback ? "取消备选" : "设为备选"}
+                    </button>
+                    <button type="button" class="btn sm" onClick=${() => {
+                      setEditingProfileId(p.id);
+                      setProfileName(p.name || "");
+                      setProfileProvider(p.provider || "");
+                      setProfileFallback(Boolean(p.isFallback));
+                      setForm((prev) => ({ ...prev, modelBaseUrl: p.baseUrl || "", modelName: p.model || "", modelApiKey: "" }));
+                      showToast(`正在编辑档案：${p.name || p.model}`);
+                    }}>编辑</button>
+                    <button type="button" class="btn sm danger" onClick=${() => onDeleteProfile(p).catch(() => {})}>删除</button>
+                  </div>
+                </div>
+              `)}
+            </div>
+          ` : null}
+
+          <div class="row" style="gap:6px;flex-wrap:wrap;">
+            ${PROVIDER_PRESETS.map((pr) => html`
+              <button
+                key=${pr.label}
+                type="button"
+                class="btn sm ${form.modelBaseUrl === pr.baseUrl ? "primary" : ""}"
+                onClick=${() => {
+                  setProfileProvider(pr.label);
+                  setForm((prev) => ({ ...prev, modelBaseUrl: pr.baseUrl }));
+                }}
+              >${pr.label}</button>
+            `)}
+          </div>
+
+          <div class="row" style="gap:8px;">
+            <div class="field-group" style="flex:1 1 130px;">
+              <label class="field-label">档案名称（可选）</label>
+              <input class="input" placeholder="如：主力 DeepSeek" value=${profileName} onInput=${(e) => setProfileName(e.target.value)} />
+            </div>
+            <div class="field-group" style="flex:1 1 110px;">
+              <label class="field-label">运营商标签</label>
+              <input class="input" placeholder="DeepSeek / 硅基…" value=${profileProvider} onInput=${(e) => setProfileProvider(e.target.value)} />
+            </div>
+          </div>
+
           <div class="field-group">
             <label class="field-label">接口地址 (Base URL)</label>
             <input class="input" placeholder="https://.../v1" value=${form.modelBaseUrl} onInput=${(e) => setForm({ ...form, modelBaseUrl: e.target.value })} />
@@ -554,8 +717,20 @@ export function SystemView({ state }) {
             </div>
           </details>
 
-          <div class="row" style="justify-content:flex-end;">
-            <button class="btn primary" type="submit">保存模型配置</button>
+          <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label class="row" style="gap:6px;font-size:12.5px;cursor:pointer;">
+              <input type="checkbox" checked=${profileFallback} onChange=${(e) => setProfileFallback(Boolean(e.target.checked))} />
+              <span>同时作为备选模型</span>
+            </label>
+            <div class="row" style="gap:6px;">
+              <button type="button" class="btn sm" onClick=${() => onSaveAsProfile(false).catch(() => {})}>
+                ${editingProfileId ? "更新档案" : "存为新档案"}
+              </button>
+              <button type="button" class="btn sm primary" onClick=${() => onSaveAsProfile(true).catch(() => {})}>
+                保存并切换
+              </button>
+              <button class="btn sm" type="submit">仅存当前</button>
+            </div>
           </div>
         </form>
 
@@ -817,6 +992,19 @@ export function SystemView({ state }) {
               ${nativeBridge && typeof nativeBridge.pickSafDirectory === "function" ? html`
                 <button type="button" class="btn sm" onClick=${() => nativeBridge.pickSafDirectory()}>绑定只读目录(SAF)</button>
               ` : null}
+              ${nativeBridge && typeof nativeBridge.checkAppUpdate === "function" ? html`
+                <button type="button" class="btn sm primary" disabled=${checkingUpdate} onClick=${() => {
+                  setCheckingUpdate(true);
+                  try {
+                    nativeBridge.checkAppUpdate(true);
+                    showToast("正在检查新版本…");
+                  } catch {
+                    showToast("检查更新失败");
+                  } finally {
+                    setTimeout(() => setCheckingUpdate(false), 1800);
+                  }
+                }}>${checkingUpdate ? "检查中…" : "检查新版本"}</button>
+              ` : null}
               ${nativeBridge && typeof nativeBridge.restartDaemon === "function" ? html`
                 <button type="button" class="btn sm danger" onClick=${() => { nativeBridge.restartDaemon(); showToast("已发送重启指令"); }}>重启服务</button>
               ` : null}
@@ -826,15 +1014,157 @@ export function SystemView({ state }) {
                 ${privStatus.shizukuAlive
                   ? "检测到 Shizuku 已运行，点击「授权 Shizuku」即可自动开启无障碍、虚拟屏与后台保活权。"
                   : (privStatus.shizukuInstalled
-                    ? "已安装 Shizuku 但服务未启动，点击「打开 Shizuku」通过无线调试激活后即可免 Root 使用。"
-                    : "无 Root 手机安装并激活 Shizuku 后，即可免 Root 自动授予无障碍、悬浮窗与虚拟屏能力。")}
+                    ? "已安装 Shizuku 但服务未启动，可打开 Shizuku 激活，或使用下方「无线调试自配对」免装 Shizuku 直接获得同级能力。"
+                    : "无 Root 手机可安装 Shizuku，或直接用下方「无线调试自配对（免 Root / 免 Shizuku）」解锁一键授权限、虚拟屏与后台操控。")}
               </div>
+            ` : null}
+
+            ${nativeBridge && typeof nativeBridge.pairWirelessAdb === "function" ? html`
+              <details class="inline-fold" open=${privStatus?.backend === "none"}>
+                <summary>
+                  无线调试自配对（免 Root / 免 Shizuku）
+                  ${privStatus?.wirelessAdb?.connected ? " · 已连接" : (privStatus?.wirelessAdb?.paired ? " · 已配对" : "")}
+                </summary>
+                <div class="fold-body" style="margin-top:8px;gap:8px;">
+                  <div class="muted" style="font-size:12px;">
+                    在系统「开发者选项 → 无线调试 → 使用配对码配对设备」查看端口和 6 位配对码，填写后一次配对即可长期免 Root 复用。
+                  </div>
+                  <div class="row">
+                    <button type="button" class="btn sm" onClick=${() => {
+                      nativeBridge.openDeveloperOptions?.();
+                    }}>打开开发者选项</button>
+                    <button type="button" class="btn sm" onClick=${() => {
+                      try {
+                        nativeBridge.startWirelessAdbDiscovery?.();
+                        setTimeout(() => refreshPrivilegeStatusLocal(), 600);
+                        showToast("正在扫描本机无线调试端口…");
+                      } catch {}
+                    }}>扫描端口</button>
+                    ${privStatus?.wirelessAdb?.pairingPort > 0 ? html`
+                      <span class="chip accent">配对端口 ${privStatus.wirelessAdb.pairingPort}</span>
+                    ` : null}
+                    ${privStatus?.wirelessAdb?.connectPort > 0 ? html`
+                      <span class="chip green">连接端口 ${privStatus.wirelessAdb.connectPort}</span>
+                    ` : null}
+                  </div>
+                  <div class="row" style="gap:6px;">
+                    <input
+                      class="input"
+                      style="flex:1;min-width:92px;"
+                      placeholder="配对端口"
+                      value=${adbPairPort}
+                      onInput=${(e) => setAdbPairPort(e.target.value)}
+                    />
+                    <input
+                      class="input"
+                      style="flex:1;min-width:110px;"
+                      placeholder="6位配对码"
+                      value=${adbPairCode}
+                      onInput=${(e) => setAdbPairCode(e.target.value)}
+                    />
+                    <button type="button" class="btn sm primary" disabled=${adbBusy} onClick=${() => {
+                      setAdbBusy(true);
+                      try {
+                        const port = parseInt(adbPairPort || String(privStatus?.wirelessAdb?.pairingPort || 0), 10) || 0;
+                        const res = JSON.parse(nativeBridge.pairWirelessAdb(port, adbPairCode));
+                        showToast(res.message || (res.ok ? "无线调试配对成功" : "配对失败"), 4000);
+                        refreshPrivilegeStatusLocal();
+                      } catch {
+                        showToast("配对调用失败");
+                      } finally {
+                        setAdbBusy(false);
+                      }
+                    }}>配对</button>
+                  </div>
+                  <div class="row" style="gap:6px;">
+                    <input
+                      class="input"
+                      style="flex:1;min-width:120px;"
+                      placeholder="连接端口（可留空自动探测）"
+                      value=${adbConnectPort}
+                      onInput=${(e) => setAdbConnectPort(e.target.value)}
+                    />
+                    <button type="button" class="btn sm" disabled=${adbBusy} onClick=${() => {
+                      setAdbBusy(true);
+                      try {
+                        const port = parseInt(adbConnectPort || String(privStatus?.wirelessAdb?.connectPort || 0), 10) || -1;
+                        const res = JSON.parse(nativeBridge.connectWirelessAdb(port));
+                        showToast(res.message || (res.ok ? "无线调试已连接" : "连接失败"), 4000);
+                        refreshPrivilegeStatusLocal();
+                      } catch {
+                        showToast("连接调用失败");
+                      } finally {
+                        setAdbBusy(false);
+                      }
+                    }}>连接 ADB</button>
+                  </div>
+                </div>
+              </details>
             ` : null}
 
             <details class="inline-fold">
               <summary>最近运行日志（${(sys?.recentLogs || []).length} 行）</summary>
               <pre style="margin:6px 0 0;white-space:pre-wrap;font-size:11px;color:var(--muted);">${(sys?.recentLogs || []).join("\n") || "暂无日志"}</pre>
             </details>
+          </div>
+        </details>
+
+        <details class="fold-card" open=${learnedSkills.some((s) => s.status === "pending")}>
+          <summary>
+            自动技能学习（${learnedSkills.length} 条${learnedSkills.some((s) => s.status === "pending") ? ` · ${learnedSkills.filter((s) => s.status === "pending").length} 待确认` : ""}）
+          </summary>
+          <div class="fold-body">
+            <div class="muted" style="font-size:12px;">
+              多步手机任务完成后自动起草五节技能文档（待确认 → 试用 → 常用）；仅经你收下后才注入上下文，连续执行失败自动停用（模型/网络波动不扣分）。
+            </div>
+            <div class="row">
+              <button type="button" class="btn sm" onClick=${() => refreshLearnedSkills()}>刷新技能列表</button>
+            </div>
+            ${learnedSkills.length === 0 ? html`
+              <div class="empty-hint">暂无自动学到的手机技能，完成一次跨应用操作后会自动生成待确认草稿。</div>
+            ` : learnedSkills.map((sk) => {
+              const statusMap = {
+                pending: { text: "待确认", tone: "amber" },
+                trial: { text: "试用中", tone: "accent" },
+                active: { text: "常用", tone: "green" },
+                disabled: { text: "已停用", tone: "rose" }
+              };
+              const st = statusMap[sk.status] || { text: sk.status, tone: "" };
+              return html`
+                <div key=${sk.id} class="card" style="padding:10px 12px;gap:6px;">
+                  <div class="row" style="justify-content:space-between;align-items:center;">
+                    <strong style="font-size:13px;">${sk.title || sk.id}</strong>
+                    <span class="chip ${st.tone}">${st.text}</span>
+                  </div>
+                  <div class="muted" style="font-size:12px;">${sk.description}</div>
+                  <div class="row" style="gap:6px;flex-wrap:wrap;">
+                    <span class="chip">成功 ${sk.successCount || 0}</span>
+                    ${(sk.triggers || []).slice(0, 4).map((kw) => html`<span key=${kw} class="chip">${kw}</span>`)}
+                  </div>
+                  <div class="row" style="gap:6px;">
+                    ${sk.status !== "trial" && sk.status !== "active" ? html`
+                      <button type="button" class="btn sm primary" onClick=${async () => {
+                        await apiFetch(`/api/skills/${encodeURIComponent(sk.id)}/approve`, { method: "POST" });
+                        await refreshLearnedSkills();
+                        showToast(`已收下试用：${sk.title || sk.id}`);
+                      }}>收下试用</button>
+                    ` : null}
+                    ${sk.status !== "disabled" ? html`
+                      <button type="button" class="btn sm" onClick=${async () => {
+                        await apiFetch(`/api/skills/${encodeURIComponent(sk.id)}/disable`, { method: "POST" });
+                        await refreshLearnedSkills();
+                        showToast(`已停用：${sk.title || sk.id}`);
+                      }}>停用</button>
+                    ` : null}
+                    <button type="button" class="btn sm danger" onClick=${async () => {
+                      await apiFetch(`/api/skills/${encodeURIComponent(sk.id)}`, { method: "DELETE" });
+                      await refreshLearnedSkills();
+                      showToast("已删除技能");
+                    }}>删除</button>
+                  </div>
+                </div>
+              `;
+            })}
           </div>
         </details>
       </div>

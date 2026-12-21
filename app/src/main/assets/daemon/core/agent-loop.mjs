@@ -2,26 +2,55 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildCompactionMessages, buildTurnMessages, heuristicSummarize } from "./context-builder.mjs";
+import { loadActiveSkillContext } from "./skill-loader.mjs";
 import { extractAutoMemoryCandidate } from "./memory-engine.mjs";
 import { HARDWARE_TOOL_MAP } from "./bridge-client.mjs";
 
 const MAX_TOOL_ROUNDS = 48;
 
-function resolveModelTargets(settings, secrets, modelOverride = null) {
+export function resolveModelTargets(settings, secrets, modelOverride = null) {
   const base = String(settings.modelBaseUrl || "").trim().replace(/\/+$/, "");
   const primaryModel = String(modelOverride || "").trim() ||
     (settings.deepThinkingEnabled && settings.deepThinkingModel ? settings.deepThinkingModel : settings.modelName);
   const key = String(secrets.modelApiKey || "").trim();
   const candidates = [];
+  const seen = new Set();
+  const pushCandidate = (baseUrl, model, apiKey, profileId = "") => {
+    const cleanBase = String(baseUrl || "").trim().replace(/\/+$/, "");
+    const cleanModel = String(model || "").trim();
+    if (!cleanBase || !cleanModel) return;
+    const sig = `${cleanBase}::${cleanModel}`;
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    candidates.push({
+      baseUrl: cleanBase,
+      model: cleanModel,
+      apiKey: String(apiKey || "").trim(),
+      ...(profileId ? { profileId } : {})
+    });
+  };
+
   if (base && primaryModel) {
-    candidates.push({ baseUrl: base, model: primaryModel, apiKey: key });
+    pushCandidate(base, primaryModel, key, settings.activeModelProfileId || "");
   }
+
+  // Cross-provider fallback model profiles (each carries its own baseUrl + apiKey)
+  const profiles = Array.isArray(settings.modelProfiles) ? settings.modelProfiles : [];
+  const profileKeys = secrets?.profileApiKeys && typeof secrets.profileApiKeys === "object"
+    ? secrets.profileApiKeys
+    : {};
+  for (const p of profiles) {
+    if (!p || !p.isFallback || !p.baseUrl || !p.model) continue;
+    const pKey = String(profileKeys[p.id] || "").trim() || (p.baseUrl === base ? key : "");
+    pushCandidate(p.baseUrl, p.model, pKey, p.id);
+  }
+
   const chainRaw = String(settings.modelChain || "").trim();
   if (chainRaw) {
     for (const part of chainRaw.split(/[,\n;]/)) {
       const m = part.trim();
-      if (m && base && !candidates.some((c) => c.model === m)) {
-        candidates.push({ baseUrl: base, model: m, apiKey: key });
+      if (m && base) {
+        pushCandidate(base, m, key);
       }
     }
   }
@@ -140,6 +169,7 @@ export function createAgentLoop({
   sessionWorkspace,
   scheduler,
   bridgeClient,
+  skillLearner = null,
   gatewayUrl = "http://127.0.0.1:18789",
   gatewayTokenFile = ""
 }) {
@@ -642,6 +672,9 @@ export function createAgentLoop({
 
       const session = sessionWorkspace.getSession(sessionId);
       const workspace = sessionWorkspace.findWorkspace(session.workspace);
+      const matchedLearnedSkillIds = skillLearner
+        ? loadActiveSkillContext({ queryText: userText, skillLearner }).matchedLearnedIds
+        : [];
       const messages = buildTurnMessages({
         session,
         workspace,
@@ -651,7 +684,8 @@ export function createAgentLoop({
         stateEngine,
         memoryEngine,
         workspaceSummary: sessionWorkspace.buildWorkspaceSummary(session.workspace),
-        integrityMonitor
+        integrityMonitor,
+        skillLearner
       });
 
       const runNativeToolLoop = async (overrideMessages = null, { separatorBeforeFirstToken = false } = {}) => {
@@ -999,6 +1033,33 @@ export function createAgentLoop({
           stateEngine,
           lastIntegrity: integrity
         });
+      }
+
+      if (skillLearner) {
+        try {
+          const executedTools = toolTrace.filter((t) => t && t.name);
+          if (matchedLearnedSkillIds.length > 0 && executedTools.length > 0) {
+            const turnSucceeded = executedTools.some((t) => t.ok !== false);
+            for (const sidSkill of matchedLearnedSkillIds) {
+              const out = skillLearner.recordSkillOutcome(sidSkill, {
+                ok: turnSucceeded,
+                attribution: "execution"
+              });
+              if (out?.changed && out.skill) {
+                bus.publish("skill_status_changed", { skill: out.skill, prevStatus: out.prevStatus }, sessionId);
+              }
+            }
+          }
+          const drafted = skillLearner.draftSkillFromTurn({
+            userText,
+            assistantText: accumulatedContent,
+            toolTrace,
+            sessionId
+          });
+          if (drafted?.skill) {
+            bus.publish("skill_drafted", { skill: drafted.skill, updated: Boolean(drafted.updated) }, sessionId);
+          }
+        } catch {}
       }
 
       bus.publish("message_done", { runId, messageId: assistantMsgId, message: finalMsg, integrity }, sessionId);

@@ -45,6 +45,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.jarvis.app.runtime.AccessibilityStartupManager
+import com.jarvis.app.runtime.ApkDeltaUpdater
 import com.jarvis.app.runtime.BootstrapController
 import com.jarvis.app.runtime.ServiceStartGuard
 import com.jarvis.app.runtime.DaemonClient
@@ -60,6 +61,7 @@ import com.jarvis.app.runtime.ShizukuBridge
 import com.jarvis.app.runtime.SocialWatchdogManager
 import com.jarvis.app.runtime.VoicePlaybackManager
 import com.jarvis.app.runtime.VoiceRecorderEngine
+import com.jarvis.app.runtime.WirelessAdbBridge
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import java.io.File
@@ -858,6 +860,7 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun getPrivilegeStatus(): String {
             ShizukuBridge.initPackage(this@MainActivity)
+            WirelessAdbBridge.init(this@MainActivity)
             val rootMode = getSharedPreferences("jarvis_config", Context.MODE_PRIVATE).getInt("rootMode", 1)
             val backend = RootSystemController.activeBackend(this@MainActivity)
             val alive = ShizukuBridge.isBinderAlive()
@@ -870,8 +873,49 @@ class MainActivity : ComponentActivity() {
                 .put("shizukuAlive", alive)
                 .put("shizukuGranted", granted)
                 .put("shizukuUid", if (alive) ShizukuBridge.shizukuUid() else -1)
+                .put("wirelessAdb", WirelessAdbBridge.statusJson(this@MainActivity))
                 .toString()
         }
+
+        @JavascriptInterface
+        fun startWirelessAdbDiscovery(): String {
+            val ok = WirelessAdbBridge.startDiscovery(this@MainActivity)
+            return WirelessAdbBridge.statusJson(this@MainActivity).put("ok", ok).toString()
+        }
+
+        @JavascriptInterface
+        fun pairWirelessAdb(port: Int, code: String): String {
+            val (ok, msg) = WirelessAdbBridge.pair(this@MainActivity, port, code)
+            var connectMsg = ""
+            if (ok) {
+                val (_, cMsg) = WirelessAdbBridge.connect(this@MainActivity)
+                connectMsg = cMsg
+            }
+            return JSONObject()
+                .put("ok", ok)
+                .put("message", if (connectMsg.isNotBlank()) "$msg $connectMsg" else msg)
+                .put("wirelessAdb", WirelessAdbBridge.statusJson(this@MainActivity))
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun connectWirelessAdb(port: Int): String {
+            val (ok, msg) = WirelessAdbBridge.connect(this@MainActivity, port)
+            return JSONObject()
+                .put("ok", ok)
+                .put("message", msg)
+                .put("wirelessAdb", WirelessAdbBridge.statusJson(this@MainActivity))
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun openDeveloperOptions(): Boolean = runCatching {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        }.getOrDefault(false)
 
         @JavascriptInterface
         fun requestShizukuPermission(): Boolean {
@@ -896,6 +940,45 @@ class MainActivity : ComponentActivity() {
                 .put("ok", res.ok)
                 .put("message", res.message)
                 .toString()
+        }
+
+        @JavascriptInterface
+        fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun checkAppUpdate(force: Boolean) {
+            Thread {
+                val info = ApkDeltaUpdater.checkLatestRelease(this@MainActivity, forcePrompt = force)
+                    .put("manualCheck", force)
+                dispatchJsEvent("jarvis:update-info", info)
+            }.apply { isDaemon = true; start() }
+        }
+
+        @JavascriptInterface
+        fun skipUpdateForToday(): Boolean {
+            ApkDeltaUpdater.skipForToday(this@MainActivity)
+            return true
+        }
+
+        @JavascriptInterface
+        fun startAppUpdate(downloadUrl: String, mode: String, expectedSha256: String, latestVersion: String) {
+            Thread {
+                ApkDeltaUpdater.startUpdate(
+                    context = this@MainActivity,
+                    downloadUrl = downloadUrl,
+                    mode = mode,
+                    expectedSha256 = expectedSha256,
+                    latestVersion = latestVersion
+                ) { stage, progress, message ->
+                    dispatchJsEvent(
+                        "jarvis:update-progress",
+                        JSONObject()
+                            .put("stage", stage)
+                            .put("progress", progress)
+                            .put("message", message)
+                    )
+                }
+            }.apply { isDaemon = true; start() }
         }
     }
 
