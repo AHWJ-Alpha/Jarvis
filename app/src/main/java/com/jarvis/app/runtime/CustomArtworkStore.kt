@@ -4,9 +4,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 
@@ -82,6 +84,44 @@ object CustomArtworkStore {
         if (slot == Slot.FLOATING_AVATAR) {
             FloatingAssistantService.refresh(appContext)
         }
+    }
+
+    fun saveFromBase64(context: Context, slot: Slot, dataUrlOrBase64: String): Boolean {
+        val appContext = context.applicationContext
+        return runCatching {
+            val clean = dataUrlOrBase64.substringAfter("base64,", dataUrlOrBase64).trim()
+            if (clean.isEmpty()) return false
+            val bytes = Base64.decode(clean, Base64.DEFAULT)
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return false
+            val finalBitmap = scaleDownIfNeeded(decoded, slot.maxDimPx)
+            val target = fileFor(appContext, slot)
+            target.parentFile?.mkdirs()
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            FileOutputStream(tmp).use { out ->
+                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            }
+            if (finalBitmap !== decoded) finalBitmap.recycle()
+            decoded.recycle()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            _version.value = _version.value + 1
+            if (slot == Slot.FLOATING_AVATAR) {
+                FloatingAssistantService.refresh(appContext)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun loadBase64Preview(context: Context, slot: Slot): String {
+        val bmp = loadBitmap(context, slot) ?: return ""
+        return runCatching {
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos)
+            bmp.recycle()
+            "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        }.getOrDefault("")
     }
 
     private fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {

@@ -6,10 +6,13 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.util.Base64
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
@@ -47,6 +50,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.jarvis.app.runtime.AccessibilityStartupManager
 import com.jarvis.app.runtime.ApkDeltaUpdater
 import com.jarvis.app.runtime.BootstrapController
+import com.jarvis.app.runtime.CustomArtworkStore
 import com.jarvis.app.runtime.ServiceStartGuard
 import com.jarvis.app.runtime.DaemonClient
 import com.jarvis.app.runtime.FloatingAssistantService
@@ -160,6 +164,42 @@ class MainActivity : ComponentActivity() {
         }
         getSharedPreferences("jarvis_saf", Context.MODE_PRIVATE).edit().putString("lastUri", uri.toString()).apply()
         dispatchJsEvent("jarvis:saf", JSONObject().put("uri", uri.toString()))
+    }
+
+    private val pickFloatingAvatarLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        Thread {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                val maxSrc = 1280
+                var sample = 1
+                while ((bounds.outWidth / sample) > maxSrc * 2 || (bounds.outHeight / sample) > maxSrc * 2) {
+                    sample *= 2
+                }
+                val decoded = contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                } ?: return@runCatching
+                val longest = maxOf(decoded.width, decoded.height).coerceAtLeast(1)
+                val scaled = if (longest > maxSrc) {
+                    val ratio = maxSrc.toFloat() / longest.toFloat()
+                    Bitmap.createScaledBitmap(
+                        decoded,
+                        (decoded.width * ratio).toInt().coerceAtLeast(1),
+                        (decoded.height * ratio).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else decoded
+                val baos = java.io.ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 88, baos)
+                if (scaled !== decoded) scaled.recycle()
+                decoded.recycle()
+                val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                runOnUiThread {
+                    dispatchJsEvent("jarvis:floating-avatar-picked", JSONObject().put("dataUrl", dataUrl))
+                }
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     @Suppress("DEPRECATION")
@@ -944,6 +984,35 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun pickFloatingAvatarImage(): Boolean {
+            runOnUiThread {
+                runCatching { pickFloatingAvatarLauncher.launch("image/*") }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun saveFloatingAvatarCropped(dataUrl: String): Boolean {
+            return CustomArtworkStore.saveFromBase64(this@MainActivity, CustomArtworkStore.Slot.FLOATING_AVATAR, dataUrl)
+        }
+
+        @JavascriptInterface
+        fun resetFloatingAvatar(): Boolean {
+            CustomArtworkStore.reset(this@MainActivity, CustomArtworkStore.Slot.FLOATING_AVATAR)
+            return true
+        }
+
+        @JavascriptInterface
+        fun getFloatingAvatarPreview(): String {
+            val hasCustom = CustomArtworkStore.hasCustom(this@MainActivity, CustomArtworkStore.Slot.FLOATING_AVATAR)
+            val dataUrl = if (hasCustom) CustomArtworkStore.loadBase64Preview(this@MainActivity, CustomArtworkStore.Slot.FLOATING_AVATAR) else ""
+            return JSONObject()
+                .put("hasCustom", hasCustom)
+                .put("dataUrl", dataUrl)
+                .toString()
+        }
 
         @JavascriptInterface
         fun checkAppUpdate(force: Boolean) {

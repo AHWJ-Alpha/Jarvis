@@ -34,7 +34,7 @@ test("UI polish removes Xiaoai branding and spinning marquee, unifies translucen
   assert.ok(!css.includes("#a855f7"), "bright purple #a855f7 should not remain in default CSS");
   assert.ok(!css.includes("#7c5cff"), "bright purple #7c5cff should not remain in default CSS");
   assert.ok(!overlayTheme.includes("A855F7"), "bright purple should be removed from native overlay rim");
-  assert.ok(css.includes("--accent-strong: #2563eb"), "default theme accent should be blue");
+  assert.ok(css.includes("--accent-strong: #b8336a"), "default theme accent should be restrained magenta");
 
   assert.ok(css.includes("--btn-radius"), "unified button radius token should exist");
   assert.ok(css.includes("--tile-radius"), "unified tile radius token should exist");
@@ -64,10 +64,10 @@ test("UI polish removes Xiaoai branding and spinning marquee, unifies translucen
 });
 
 test("accentColor persists in settingsStore and builds dynamic CSS tokens", () => {
-  assert.equal(DEFAULT_ACCENT_COLOR, "#2563eb");
-  assert.ok(ACCENT_PRESETS.some((p) => p.hex === "#2563eb"));
+  assert.equal(DEFAULT_ACCENT_COLOR, "#b8336a");
+  assert.ok(ACCENT_PRESETS.some((p) => p.hex === "#b8336a"));
   assert.equal(normalizeAccentHex(" #059669 "), "#059669");
-  assert.equal(normalizeAccentHex("not-a-hex"), "#2563eb");
+  assert.equal(normalizeAccentHex("not-a-hex"), "#b8336a");
 
   const lightTokens = buildAccentTokens("#059669", true);
   assert.equal(lightTokens["--accent-strong"], "#059669");
@@ -83,7 +83,7 @@ test("accentColor persists in settingsStore and builds dynamic CSS tokens", () =
   try {
     const authStore = createAuthStore(tmpDir);
     const settingsStore = createSettingsStore(tmpDir, authStore);
-    assert.equal(settingsStore.getSettings().accentColor, "#2563eb");
+    assert.equal(settingsStore.getSettings().accentColor, "#b8336a");
 
     const updated = settingsStore.updateSettings({ accentColor: "#0891B2" });
     assert.equal(updated.accentColor, "#0891b2");
@@ -131,15 +131,17 @@ test("root viewport scroll lock and IME inset handling prevent composer/topbar d
   assert.ok(mainActivity.includes("root.setPadding(0, 0, 0, ime.bottom)"), "MainActivity should resize root container above keyboard");
 });
 
-test("bundled Claude-style editorial serif fonts are embedded and set as default typography", () => {
+test("bundled STZhongsong font and floating avatar cropper are wired", () => {
   const css = fs.readFileSync(path.resolve("app/src/main/assets/daemon/web/app.css"), "utf8");
   const serverMjs = fs.readFileSync(path.resolve("app/src/main/assets/daemon/core/server.mjs"), "utf8");
-  const latinFont = path.resolve("app/src/main/assets/daemon/web/assets/fonts/JarvisSerif-Latin.ttf");
-  const scFont = path.resolve("app/src/main/assets/daemon/web/assets/fonts/JarvisSerif-SC.ttf");
+  const systemView = fs.readFileSync(path.resolve("app/src/main/assets/daemon/web/src/views/SystemView.mjs"), "utf8");
+  const mainActivity = fs.readFileSync(path.resolve("app/src/main/java/com/jarvis/app/MainActivity.kt"), "utf8");
+  const fontFile = path.resolve("app/src/main/assets/daemon/web/assets/fonts/STZHONGS.ttf");
 
-  assert.ok(fs.existsSync(latinFont) && fs.statSync(latinFont).size > 100_000, "bundled Newsreader Latin serif TTF must exist");
-  assert.ok(fs.existsSync(scFont) && fs.statSync(scFont).size > 1_000_000, "bundled Noto Serif SC TTF must exist");
-  assert.ok(css.includes('font-family: "JarvisSerif"') && css.includes('font-family: "JarvisSerifSC"'), "app.css must declare @font-face for bundled serif fonts");
-  assert.ok(css.includes('"JarvisSerif", "JarvisSerifSC"'), "default typography must prioritize bundled Claude-style serif stack");
+  assert.ok(fs.existsSync(fontFile) && fs.statSync(fontFile).size > 5_000_000, "bundled STZHONGS.ttf must exist");
+  assert.ok(css.includes('font-family: "STZhongsong"'), "app.css must declare @font-face for STZhongsong");
+  assert.ok(css.includes('"STZhongsong", "华文中宋"'), "default typography must prioritize STZhongsong");
   assert.ok(serverMjs.includes('"font/ttf"'), "static server must serve .ttf with font/ttf MIME type");
+  assert.ok(systemView.includes("crop-stage") && systemView.includes("saveFloatingAvatarCropped"), "SystemView must expose circular avatar cropper");
+  assert.ok(mainActivity.includes("pickFloatingAvatarImage") && mainActivity.includes("saveFloatingAvatarCropped"), "MainActivity must bridge album picker and cropped avatar save");
 });

@@ -21,7 +21,7 @@ const DEFAULT_SETTINGS = {
   remoteAccessEnabled: false,
   remoteDeviceControl: false,
   themeMode: "follow",
-  accentColor: "#2563eb",
+  accentColor: "#b8336a",
   rootMode: 1,
   voiceAutoSpeak: false,
   voiceAutoSend: false,

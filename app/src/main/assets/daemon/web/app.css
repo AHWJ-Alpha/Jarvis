@@ -7,10 +7,10 @@
   --border-subtle: rgba(148, 163, 184, 0.18);
   --text: #eef3ff;
   --muted: #98a8c7;
-  --accent: #60a5fa;
-  --accent-strong: #2563eb;
-  --accent-rgb: 37, 99, 235;
-  --accent-soft: rgba(59, 130, 246, 0.18);
+  --accent: #d86c97;
+  --accent-strong: #b8336a;
+  --accent-rgb: 184, 51, 106;
+  --accent-soft: rgba(184, 51, 106, 0.18);
   --rose: #f472b6;
   --rose-soft: rgba(244, 114, 182, 0.18);
   --green: #34d399;
@@ -20,15 +20,15 @@
   --red: #f87171;
   --red-soft: rgba(248, 113, 113, 0.18);
 
-  --aurora-cyan: #38bdf8;
-  --aurora-blue: #2563eb;
-  --aurora-deep: #1d4ed8;
-  --aurora-grad: linear-gradient(135deg, #38bdf8 0%, #2563eb 56%, #1d4ed8 100%);
-  --accent-grad: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%);
+  --aurora-cyan: #d982a6;
+  --aurora-blue: #b8336a;
+  --aurora-deep: #962353;
+  --aurora-grad: linear-gradient(135deg, #d982a6 0%, #b8336a 56%, #962353 100%);
+  --accent-grad: linear-gradient(135deg, #c95082 0%, #962353 100%);
   --user-bubble-bg: var(--accent-grad);
-  --user-bubble-shadow: 0 6px 18px rgba(37, 99, 235, 0.28);
-  --edge-glow-primary: rgba(56, 189, 248, 0.22);
-  --edge-glow-secondary: rgba(37, 99, 235, 0.18);
+  --user-bubble-shadow: 0 6px 18px rgba(184, 51, 106, 0.28);
+  --edge-glow-primary: rgba(217, 130, 166, 0.22);
+  --edge-glow-secondary: rgba(184, 51, 106, 0.18);
 
   --glass-bg: rgba(18, 26, 46, 0.84);
   --glass-bg-strong: rgba(20, 29, 52, 0.93);
@@ -38,8 +38,8 @@
   --dock-border: rgba(255, 255, 255, 0.16);
   --dock-blur: blur(24px) saturate(180%);
   --dock-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 10px 28px rgba(0, 0, 0, 0.28);
-  --dock-pill-bg: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(37, 99, 235, 0.28));
-  --dock-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 14px rgba(37, 99, 235, 0.26);
+  --dock-pill-bg: linear-gradient(135deg, rgba(217, 130, 166, 0.22), rgba(184, 51, 106, 0.28));
+  --dock-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 14px rgba(184, 51, 106, 0.26);
   --drawer-bg: rgba(11, 16, 30, 0.96);
   --drawer-w: min(276px, 76vw);
   --scrim: rgba(4, 8, 18, 0.44);
@@ -66,10 +66,10 @@
   --border-subtle: rgba(99, 118, 165, 0.16);
   --text: #161e31;
   --muted: #5d6c89;
-  --accent: #2563eb;
-  --accent-strong: #1d4ed8;
-  --accent-rgb: 37, 99, 235;
-  --accent-soft: rgba(37, 99, 235, 0.12);
+  --accent: #b8336a;
+  --accent-strong: #962353;
+  --accent-rgb: 184, 51, 106;
+  --accent-soft: rgba(184, 51, 106, 0.12);
   --rose: #db2777;
   --rose-soft: rgba(219, 39, 119, 0.12);
   --green: #059669;
@@ -82,15 +82,15 @@
   --glass-bg: rgba(255, 255, 255, 0.86);
   --glass-bg-strong: rgba(255, 255, 255, 0.94);
   --glass-inset: inset 0 1px 0 rgba(255, 255, 255, 0.94);
-  --glass-shadow: 0 10px 28px rgba(37, 99, 235, 0.08), 0 2px 8px rgba(15, 23, 42, 0.04);
+  --glass-shadow: 0 10px 28px rgba(184, 51, 106, 0.08), 0 2px 8px rgba(15, 23, 42, 0.04);
   --dock-bg: rgba(255, 255, 255, 0.62);
   --dock-border: rgba(255, 255, 255, 0.82);
   --dock-blur: blur(24px) saturate(185%);
-  --dock-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 10px 26px rgba(37, 99, 235, 0.10);
-  --dock-pill-bg: linear-gradient(135deg, rgba(56, 189, 248, 0.16), rgba(37, 99, 235, 0.18));
-  --dock-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 4px 14px rgba(37, 99, 235, 0.15);
-  --edge-glow-primary: rgba(56, 189, 248, 0.18);
-  --edge-glow-secondary: rgba(37, 99, 235, 0.14);
+  --dock-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 10px 26px rgba(184, 51, 106, 0.10);
+  --dock-pill-bg: linear-gradient(135deg, rgba(217, 130, 166, 0.16), rgba(184, 51, 106, 0.18));
+  --dock-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 4px 14px rgba(184, 51, 106, 0.15);
+  --edge-glow-primary: rgba(217, 130, 166, 0.18);
+  --edge-glow-secondary: rgba(184, 51, 106, 0.14);
   --drawer-bg: rgba(238, 244, 255, 0.97);
   --scrim: rgba(15, 23, 42, 0.24);
 }
@@ -105,10 +105,10 @@
     --border-subtle: rgba(99, 118, 165, 0.16);
     --text: #161e31;
     --muted: #5d6c89;
-    --accent: #2563eb;
-    --accent-strong: #1d4ed8;
-    --accent-rgb: 37, 99, 235;
-    --accent-soft: rgba(37, 99, 235, 0.12);
+    --accent: #b8336a;
+    --accent-strong: #962353;
+    --accent-rgb: 184, 51, 106;
+    --accent-soft: rgba(184, 51, 106, 0.12);
     --rose: #db2777;
     --rose-soft: rgba(219, 39, 119, 0.12);
     --green: #059669;
@@ -121,32 +121,24 @@
     --glass-bg: rgba(255, 255, 255, 0.72);
     --glass-bg-strong: rgba(255, 255, 255, 0.88);
     --glass-inset: inset 0 1px 0 rgba(255, 255, 255, 0.94);
-    --glass-shadow: 0 10px 28px rgba(37, 99, 235, 0.08), 0 2px 8px rgba(15, 23, 42, 0.04);
+    --glass-shadow: 0 10px 28px rgba(184, 51, 106, 0.08), 0 2px 8px rgba(15, 23, 42, 0.04);
     --dock-bg: rgba(255, 255, 255, 0.62);
     --dock-border: rgba(255, 255, 255, 0.82);
     --dock-blur: blur(24px) saturate(185%);
-    --dock-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 10px 26px rgba(37, 99, 235, 0.10);
-    --dock-pill-bg: linear-gradient(135deg, rgba(56, 189, 248, 0.16), rgba(37, 99, 235, 0.18));
-    --dock-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 4px 14px rgba(37, 99, 235, 0.15);
-    --edge-glow-primary: rgba(56, 189, 248, 0.18);
-    --edge-glow-secondary: rgba(37, 99, 235, 0.14);
+    --dock-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 10px 26px rgba(184, 51, 106, 0.10);
+    --dock-pill-bg: linear-gradient(135deg, rgba(217, 130, 166, 0.16), rgba(184, 51, 106, 0.18));
+    --dock-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 4px 14px rgba(184, 51, 106, 0.15);
+    --edge-glow-primary: rgba(217, 130, 166, 0.18);
+    --edge-glow-secondary: rgba(184, 51, 106, 0.14);
     --drawer-bg: rgba(238, 244, 255, 0.97);
     --scrim: rgba(15, 23, 42, 0.24);
   }
 }
 
 @font-face {
-  font-family: "JarvisSerif";
-  src: url("/assets/fonts/JarvisSerif-Latin.ttf") format("truetype");
-  font-weight: 200 900;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "JarvisSerifSC";
-  src: url("/assets/fonts/JarvisSerif-SC.ttf") format("truetype");
-  font-weight: 200 900;
+  font-family: "STZhongsong";
+  src: url("/assets/fonts/STZHONGS.ttf") format("truetype");
+  font-weight: 100 900;
   font-style: normal;
   font-display: swap;
 }
@@ -162,7 +154,7 @@ html, body, #app {
   overscroll-behavior: none;
   background: var(--bg);
   color: var(--text);
-  font-family: "JarvisSerif", "JarvisSerifSC", "Noto Serif SC", "Songti SC", Georgia, "Times New Roman", serif;
+  font-family: "STZhongsong", "华文中宋", Georgia, "Songti SC", "SimSun", serif;
   font-size: 14.5px;
   line-height: 1.62;
   letter-spacing: 0.01em;
@@ -1995,6 +1987,43 @@ details.inline-fold {
   cursor: grabbing;
   color: var(--accent);
   background: var(--accent-soft);
+}
+
+/* 悬浮窗自定义头像圆形裁剪弹窗 */
+.crop-stage {
+  position: relative;
+  width: 248px;
+  height: 248px;
+  margin: 4px auto;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--bg-soft);
+  border: 2.5px solid var(--accent);
+  box-shadow: 0 8px 26px rgba(var(--accent-rgb), 0.24);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+.crop-stage:active {
+  cursor: grabbing;
+}
+
+.crop-stage canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.avatar-preview-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid var(--accent);
+  background: var(--bg-soft);
+  flex-shrink: 0;
 }
 
 @media (min-width: 640px) and (orientation: landscape), (min-width: 840px) {

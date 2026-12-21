@@ -1,6 +1,7 @@
-export const DEFAULT_ACCENT_COLOR = "#2563eb";
+export const DEFAULT_ACCENT_COLOR = "#b8336a";
 
 export const ACCENT_PRESETS = [
+  { id: "magenta", label: "克制品红", hex: "#b8336a" },
   { id: "ocean", label: "晴空蓝", hex: "#2563eb" },
   { id: "sky", label: "天际蓝", hex: "#0284c7" },
   { id: "cyan", label: "冰川青", hex: "#0891b2" },
@@ -55,7 +56,7 @@ export function buildAccentTokens(hex, isLight = false) {
 
   const accentRgb = isLight ? rgb : mixRgb(rgb, white, 0.36).map((v) => Math.round(v));
   const lightStopRgb = mixRgb(rgb, white, 0.24).map((v) => Math.round(v));
-  const lighterStopRgb = mixRgb(rgb, [186, 230, 253], 0.42).map((v) => Math.round(v));
+  const lighterStopRgb = mixRgb(rgb, white, 0.44).map((v) => Math.round(v));
   const darkStopRgb = mixRgb(rgb, deepSlate, 0.22).map((v) => Math.round(v));
 
   const accent = rgbToHex(accentRgb);

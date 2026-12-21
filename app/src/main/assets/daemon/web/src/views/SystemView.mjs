@@ -1,4 +1,4 @@
-import { html, useEffect, useState } from "../../vendor/preact-htm.mjs";
+import { html, useEffect, useRef, useState } from "../../vendor/preact-htm.mjs";
 import { apiFetch } from "../api.mjs";
 import {
   installOfflineVoiceModel,
@@ -38,6 +38,112 @@ export function SystemView({ state }) {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [addFallbackPickId, setAddFallbackPickId] = useState("");
   const [dragFbState, setDragFbState] = useState({ draggingIdx: -1, overIdx: -1 });
+  const [floatingAvatarPreview, setFloatingAvatarPreview] = useState({ hasCustom: false, dataUrl: "" });
+  const [cropSrcUrl, setCropSrcUrl] = useState("");
+  const [cropZoom, setCropZoom] = useState(1);
+  const [cropOffset, setCropOffset] = useState({ x: 0, y: 0 });
+  const cropImgRef = useRef(null);
+  const cropCanvasRef = useRef(null);
+  const cropDragRef = useRef({ active: false, startX: 0, startY: 0, origX: 0, origY: 0 });
+
+  function refreshFloatingAvatarPreview() {
+    if (nativeBridge && typeof nativeBridge.getFloatingAvatarPreview === "function") {
+      try {
+        const res = JSON.parse(nativeBridge.getFloatingAvatarPreview());
+        setFloatingAvatarPreview({ hasCustom: Boolean(res?.hasCustom), dataUrl: res?.dataUrl || "" });
+      } catch {}
+    }
+  }
+
+  function drawCropCanvas(img, zoomVal, offX, offY) {
+    const canvas = cropCanvasRef.current;
+    if (!canvas || !img) return;
+    const ctx = canvas.getContext("2d");
+    const size = canvas.width;
+    ctx.clearRect(0, 0, size, size);
+    const baseScale = Math.max(size / img.naturalWidth, size / img.naturalHeight);
+    const scale = baseScale * zoomVal;
+    const drawW = img.naturalWidth * scale;
+    const drawH = img.naturalHeight * scale;
+    const maxShiftX = Math.max(0, (drawW - size) / 2);
+    const maxShiftY = Math.max(0, (drawH - size) / 2);
+    const clampedX = Math.max(-maxShiftX, Math.min(maxShiftX, offX));
+    const clampedY = Math.max(-maxShiftY, Math.min(maxShiftY, offY));
+    const dx = (size - drawW) / 2 + clampedX;
+    const dy = (size - drawH) / 2 + clampedY;
+    ctx.drawImage(img, dx, dy, drawW, drawH);
+  }
+
+  useEffect(() => {
+    if (!cropSrcUrl) {
+      cropImgRef.current = null;
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      cropImgRef.current = img;
+      setCropZoom(1);
+      setCropOffset({ x: 0, y: 0 });
+      drawCropCanvas(img, 1, 0, 0);
+    };
+    img.src = cropSrcUrl;
+  }, [cropSrcUrl]);
+
+  useEffect(() => {
+    if (cropImgRef.current) {
+      drawCropCanvas(cropImgRef.current, cropZoom, cropOffset.x, cropOffset.y);
+    }
+  }, [cropZoom, cropOffset]);
+
+  function onCropPointerDown(e) {
+    if (e.button && e.button !== 0) return;
+    try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch {}
+    cropDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: cropOffset.x,
+      origY: cropOffset.y
+    };
+  }
+
+  function onCropPointerMove(e) {
+    const d = cropDragRef.current;
+    if (!d.active || !cropImgRef.current) return;
+    const size = cropCanvasRef.current?.width || 512;
+    const ratio = size / 248;
+    const img = cropImgRef.current;
+    const baseScale = Math.max(size / img.naturalWidth, size / img.naturalHeight);
+    const drawW = img.naturalWidth * baseScale * cropZoom;
+    const drawH = img.naturalHeight * baseScale * cropZoom;
+    const maxShiftX = Math.max(0, (drawW - size) / 2);
+    const maxShiftY = Math.max(0, (drawH - size) / 2);
+    const nx = Math.max(-maxShiftX, Math.min(maxShiftX, d.origX + (e.clientX - d.startX) * ratio));
+    const ny = Math.max(-maxShiftY, Math.min(maxShiftY, d.origY + (e.clientY - d.startY) * ratio));
+    setCropOffset({ x: nx, y: ny });
+  }
+
+  function onCropPointerEnd(e) {
+    if (!cropDragRef.current.active) return;
+    cropDragRef.current.active = false;
+    try { e.currentTarget.releasePointerCapture?.(e.pointerId); } catch {}
+  }
+
+  function onConfirmCropAvatar() {
+    const canvas = cropCanvasRef.current;
+    if (!canvas) return;
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+    if (nativeBridge && typeof nativeBridge.saveFloatingAvatarCropped === "function") {
+      const ok = nativeBridge.saveFloatingAvatarCropped(dataUrl);
+      if (ok) {
+        setCropSrcUrl("");
+        refreshFloatingAvatarPreview();
+        showToast("已应用自定义悬浮窗图案");
+      } else {
+        showToast("保存悬浮窗图案失败");
+      }
+    }
+  }
 
   const modelProfiles = Array.isArray(settings.modelProfiles) ? settings.modelProfiles : [];
   const profileById = new Map(modelProfiles.map((p) => [p.id, p]));
@@ -215,6 +321,7 @@ export function SystemView({ state }) {
       } catch {}
     }
     refreshPrivilegeStatusLocal();
+    refreshFloatingAvatarPreview();
   }, [state.activeTab]);
 
   useEffect(() => {
@@ -235,13 +342,19 @@ export function SystemView({ state }) {
     function onSkillsUpdate() {
       refreshLearnedSkills();
     }
+    function onAvatarPicked(e) {
+      const url = String(e?.detail?.dataUrl || "");
+      if (url) setCropSrcUrl(url);
+    }
     window.addEventListener("jarvis:permissions", onPermUpdate);
     window.addEventListener("jarvis:privilege-changed", onPrivUpdate);
     window.addEventListener("jarvis:skills-updated", onSkillsUpdate);
+    window.addEventListener("jarvis:floating-avatar-picked", onAvatarPicked);
     return () => {
       window.removeEventListener("jarvis:permissions", onPermUpdate);
       window.removeEventListener("jarvis:privilege-changed", onPrivUpdate);
       window.removeEventListener("jarvis:skills-updated", onSkillsUpdate);
+      window.removeEventListener("jarvis:floating-avatar-picked", onAvatarPicked);
     };
   }, []);
 
@@ -498,8 +611,8 @@ export function SystemView({ state }) {
                 <button
                   type="button"
                   class="btn sm"
-                  onClick=${() => saveQuickSetting({ accentColor: DEFAULT_ACCENT_COLOR }, "已恢复默认蓝色主题")}
-                >恢复默认蓝</button>
+                  onClick=${() => saveQuickSetting({ accentColor: DEFAULT_ACCENT_COLOR }, "已恢复默认品红主题")}
+                >恢复默认品红</button>
               ` : null}
             </div>
           </div>
@@ -515,6 +628,40 @@ export function SystemView({ state }) {
               <span class="switch-thumb"></span>
             </span>
           </label>
+
+          ${nativeBridge && typeof nativeBridge.pickFloatingAvatarImage === "function" ? html`
+            <div class="row" style="justify-content:space-between;align-items:center;padding:8px 10px;border-radius:var(--tile-radius);background:var(--bg-soft);border:1px solid var(--border-subtle);">
+              <div class="row" style="gap:10px;align-items:center;">
+                <img
+                  class="avatar-preview-thumb"
+                  src=${floatingAvatarPreview.hasCustom && floatingAvatarPreview.dataUrl ? floatingAvatarPreview.dataUrl : "/assets/avatar.webp"}
+                  alt="悬浮窗图案"
+                />
+                <div style="display:flex;flex-direction:column;gap:2px;">
+                  <strong style="font-size:13px;">悬浮窗自定义图案</strong>
+                  <span class="muted" style="font-size:11.5px;">${floatingAvatarPreview.hasCustom ? "已使用自定义裁剪图片" : "支持从相册选图自由缩放裁剪"}</span>
+                </div>
+              </div>
+              <div class="row" style="gap:6px;">
+                <button
+                  type="button"
+                  class="btn sm primary"
+                  onClick=${() => nativeBridge.pickFloatingAvatarImage()}
+                >相册裁剪</button>
+                ${floatingAvatarPreview.hasCustom ? html`
+                  <button
+                    type="button"
+                    class="btn sm"
+                    onClick=${() => {
+                      nativeBridge.resetFloatingAvatar?.();
+                      refreshFloatingAvatarPreview();
+                      showToast("已恢复默认悬浮窗图案");
+                    }}
+                  >恢复默认</button>
+                ` : null}
+              </div>
+            </div>
+          ` : null}
 
           <label class="toggle-row">
             <span>收到回复自动朗读</span>
@@ -1292,6 +1439,44 @@ export function SystemView({ state }) {
           </div>
         </details>
       </div>
+
+      ${cropSrcUrl ? html`
+        <div class="update-modal-scrim" onClick=${() => setCropSrcUrl("")}>
+          <div class="update-modal" onClick=${(e) => e.stopPropagation()}>
+            <div class="row" style="justify-content:space-between;align-items:center;">
+              <strong style="font-size:15px;">裁剪悬浮窗图案</strong>
+              <span class="muted" style="font-size:12px;">拖动调整位置 · 滑块缩放</span>
+            </div>
+            <div
+              class="crop-stage"
+              onPointerDown=${onCropPointerDown}
+              onPointerMove=${onCropPointerMove}
+              onPointerUp=${onCropPointerEnd}
+              onPointerCancel=${onCropPointerEnd}
+            >
+              <canvas ref=${cropCanvasRef} width="512" height="512"></canvas>
+            </div>
+            <div class="row" style="align-items:center;gap:10px;">
+              <span class="muted" style="font-size:12px;">缩放</span>
+              <input
+                type="range"
+                min="1"
+                max="3.5"
+                step="0.05"
+                style="flex:1;accent-color:var(--accent);"
+                value=${cropZoom}
+                onInput=${(e) => setCropZoom(Number(e.target.value) || 1)}
+              />
+              <span class="muted" style="font-size:12px;min-width:34px;text-align:right;">${cropZoom.toFixed(1)}x</span>
+            </div>
+            <div class="row" style="justify-content:flex-end;gap:8px;">
+              <button type="button" class="btn sm" onClick=${() => { setCropZoom(1); setCropOffset({ x: 0, y: 0 }); }}>重置</button>
+              <button type="button" class="btn sm" onClick=${() => setCropSrcUrl("")}>取消</button>
+              <button type="button" class="btn sm primary" onClick=${onConfirmCropAvatar}>确认裁剪并应用</button>
+            </div>
+          </div>
+        </div>
+      ` : null}
     </div>
   `;
 }
